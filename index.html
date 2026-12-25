@@ -5582,6 +5582,11 @@ body.at-dessert:has([data-kind='cake'])::before {
   gap: clamp(3px, 1.9cqh, 12px);
 }
 
+#dessert-scoop {
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
 body.at-dessert:has([data-kind='coffee'])::before {
   background-color: #d8b793;
 }
@@ -7792,6 +7797,8 @@ function moveBoard(e) {
 function endBoard(e, cancel = false) {
   const a = action;
   if (!a || ![a.pointer, a.other].includes(e.pointerId)) return;
+  // Touch browsers can coalesce the last motion into the release event.
+  if (!cancel && a.kind !== 'place') moveBoard(e);
   if (!cancel && a.kind === 'pinch') {
     const pt = a.pointer === e.pointerId ? a.second : a.last,
       it = state.items[a.index];
@@ -7826,6 +7833,14 @@ function endBoard(e, cancel = false) {
   sync();
 }
 function bindEditor() {
+  function interrupt() {
+    if (action) endBoard({ pointerId: action.pointer }, true);
+    if (panDrag) endDrag({ pointerId: panDrag.id }, true);
+  }
+  window.addEventListener('blur', interrupt);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) interrupt();
+  });
   board.addEventListener('pointerdown', beginBoard);
   board.addEventListener('pointermove', moveBoard);
   board.addEventListener('pointerup', (e) => endBoard(e));
@@ -11367,6 +11382,9 @@ const sugar = (() => {
     requestDraw();
     if (cancelled || g.kind !== step || motion || popup.open) return;
     const { x, y } = point(e);
+    // A fast drag may end without an intermediate pointermove. Never
+    // interpret a release far from the start as a tap to remove the fruit.
+    if (Math.hypot(x - g.startX, y - g.startY) > 16) g.moved = true;
     if (step === 'build') {
       const items = [...current().items],
         [id] = items.splice(g.index, 1);
@@ -12177,6 +12195,7 @@ const teaArt = (() => {
     const brew = weighted(teas, bases, 3);
     const blended = mix(brew, weighted(creams, milks, 2), Math.min(0.93, Math.pow(milk, 0.86)));
     const y = pourLayers(p, d, teas, creams, fx, time, blended);
+    if (d.stage === 5) insideStraw(p, d, y, fx);
     if (d.adds.length && teas.length && fx.sip !== 1) {
       const sticky = ['#361006', '#bf5c8e', '#a56641', '#ae180e', '#e67e08', '#6a0d09'][d.adds[0]];
       p.fillStyle = gradient(p, 0, Math.max(y, 392), 0, 545, sticky + '00', sticky + '37', sticky + 'da');
@@ -12219,28 +12238,69 @@ const teaArt = (() => {
     }
     return y;
   }
+  // One continuous striped tube crosses the lid. The bottom slides into the
+  // liquid while the stripes above and below the opening move together.
+  const tubeAngle = 0.138,
+    hole = 89,
+    depth = 409;
+  function tube(p, color, t, upper) {
+    p.save();
+    p.translate(hole, 111);
+    p.rotate(tubeAngle);
+    const end = depth * t,
+      top = end - depth - 98;
+    if (upper) dots(p, 0, 0, 24, 6, '#48271273');
+    p.save();
+    p.beginPath();
+    p.rect(-22, upper ? -540 : 0, 44, upper ? 544 : 429);
+    p.clip();
+    p.beginPath();
+    p.roundRect(-17, top, 34, end - top, 5);
+    p.clip();
+    p.fillStyle = '#fff9ec';
+    p.fillRect(-17, top, 34, end - top);
+    p.strokeStyle = color;
+    p.lineWidth = 14;
+    for (let y = top + 12; y < end + 30; y += 33) {
+      p.beginPath();
+      p.moveTo(-22, y + 9);
+      p.lineTo(22, y - 9);
+      p.stroke();
+    }
+    p.fillStyle = gradient(p, -17, 0, 17, 0, '#57281763', '#ffffff96', '#fafafa09', '#54190955');
+    p.fillRect(-17, top, 34, end - top);
+    p.restore();
+    if (upper) dots(p, 0, top, 16, 5, '#653a26', '#fff9e8', 2);
+    else dots(p, 0, end - 2, 16, 4, '#4b261d94', '#fff9e8', 2);
+    p.restore();
+  }
   function insideStraw(p, d, y, fx) {
-    if (d.stage !== 5 || !fx.sip) return;
+    const t = fx.straw ?? 1;
+    if (!t) return;
+    const color = caps[d.cap][1];
+    const surfaceY = fx.sip >= 1 ? 545 : y + 3;
+    const x = hole - (surfaceY - 111) * Math.tan(tubeAngle);
     p.save();
     p.clip(body);
+    p.save();
     p.beginPath();
-    p.rect(-148, 140, 300, y - 127);
+    p.rect(-190, 92, 380, surfaceY - 92);
     p.clip();
-    p.translate(56, 111);
-    p.rotate(0.245);
-    p.fillStyle = '#fff6df';
-    p.fillRect(-17, 0, 34, 417);
-    p.fillStyle = caps[d.cap][1];
-    for (let t = 0; t <= 411; t += 35) {
+    p.globalAlpha = 0.94;
+    tube(p, color, t, false);
+    p.restore();
+    if (111 + depth * t * Math.cos(tubeAngle) > surfaceY) {
+      p.save();
       p.beginPath();
-      p.moveTo(-17, t);
-      p.lineTo(17, t - 15);
-      p.lineTo(17, t + 1);
-      p.lineTo(-17, t + 16);
-      p.fill();
+      p.rect(-190, surfaceY, 380, 550 - surfaceY);
+      p.clip();
+      // A short lateral shift and reduced contrast at the tea surface.
+      p.translate(-3, 0);
+      p.globalAlpha = 0.57;
+      tube(p, color, t, false);
+      p.restore();
+      dots(p, x - 1, surfaceY, 19, 4, '#fffbe129', '#fff4d4ba', 1.8);
     }
-    p.fillStyle = gradient(p, -17, 0, 17, 0, '#41171835', '#ffffff80', '#fff7ea18', '#4b1b113e');
-    p.fillRect(-17, 0, 34, 417);
     p.restore();
   }
   function glass(p, d, fx) {
@@ -12330,33 +12390,6 @@ const teaArt = (() => {
     lidPart(p, d.stage === 3 ? 2 : d.cap, 0, 120, 383, 103);
     p.restore();
   }
-  function straw(p, color, t) {
-    if (!t) return;
-    p.save();
-    p.translate(56, 111);
-    p.rotate(0.245);
-    p.scale(1.08, t * 0.77);
-    dots(p, 0, 0, 24, 6, '#48271263');
-    p.save();
-    p.beginPath();
-    p.roundRect(-17, -131, 34, 136, 6);
-    p.clip();
-    p.fillStyle = '#fff9ec';
-    p.fillRect(-17, -132, 34, 140);
-    p.strokeStyle = color;
-    p.lineWidth = 15;
-    for (let y = -140; y < 30; y += 32) {
-      p.beginPath();
-      p.moveTo(-22, y);
-      p.lineTo(22, y - 19);
-      p.stroke();
-    }
-    p.fillStyle = gradient(p, -16, 0, 17, 0, '#64422134', '#ffffff82', '#fafafa17', '#54190939');
-    p.fillRect(-17, -132, 34, 140);
-    p.restore();
-    dots(p, 0, -129, 16, 5, '#653a26', '#fff9e8', 2);
-    p.restore();
-  }
   function sticker(p, d) {
     if (!labels[d.label][1]) return;
     const color = caps[d.cap][1];
@@ -12395,6 +12428,16 @@ const teaArt = (() => {
     p.lineJoin = p.lineCap = 'round';
     const energy = fx.energy || 0;
     mat(p, energy);
+    if (fx.shakeHint) {
+      for (const side of [-1, 1]) {
+        p.save();
+        p.scale(side, 1);
+        p.translate(226, 312);
+        dots(p, 0, 0, 36, 36, '#fffbedeb', '#bd825766', 2);
+        path(p, 'M-14 -13L0 0L-14 13M3 -13L17 0L3 13', null, '#278168', 6);
+        p.restore();
+      }
+    }
     p.translate(fx.dx || 0, 360 - energy * 35);
     p.rotate(fx.tilt || 0);
     p.translate(0, -360);
@@ -12409,12 +12452,11 @@ const teaArt = (() => {
     if (d.stage || !fx.falls) p.clip(body);
     const y = milkTea(p, d, fx, time);
     p.restore();
-    insideStraw(p, d, y, fx);
     glass(p, d, fx);
     if (d.stage >= 3) lid(p, d, fx.seal ?? 1);
     if (d.stage >= 4) {
       sticker(p, d);
-      if (d.stage === 5) straw(p, caps[d.cap][1], fx.straw ?? 1);
+      if (d.stage === 5 && (fx.straw ?? 1) > 0) tube(p, caps[d.cap][1], fx.straw ?? 1, true);
     }
     if (fx.pouring) stream(p, d, fx, time, y);
     p.restore();
@@ -12827,7 +12869,13 @@ const tea = (() => {
     options.append(m);
   }
   function blendInfo() {
-    tip(d.mix === 100 ? '摇匀啦，选个杯贴吧！' : '左右拖动杯子摇匀 · ' + d.mix + '%');
+    tip(
+      d.mix === 100
+        ? motion?.kind === 'mix'
+          ? '已摇匀 · 还可以摇，松手就停'
+          : '已摇匀 · 继续摇或点「去封杯」'
+        : (motion?.kind === 'autoMix' ? '自动摇匀中' : '按住杯子左右摇') + ' · ' + d.mix + '%',
+    );
     if ($('tea-layer')) $('tea-layer').textContent = d.mix ? '保留奶纹' : '保留分层';
     $('tea-progress').value = d.mix;
   }
@@ -12999,6 +13047,7 @@ const tea = (() => {
     if (!frameId && !shop.hidden && !document.hidden) frameId = requestAnimationFrame(draw);
   }
   function stop() {
+    const returnCup = motion?.kind === 'mix' || motion?.kind === 'autoMix';
     if (motion) {
       if (
         motion.kind === 'pour' ||
@@ -13013,9 +13062,13 @@ const tea = (() => {
     }
     motion = null;
     last = 0;
-    fx = { sip: sip / 5 };
+    fx =
+      returnCup && !reduced
+        ? { settle: { dx: fx.dx || 0, tilt: fx.tilt || 0, energy: fx.energy || 0, at: performance.now() } }
+        : { sip: sip / 5 };
     options.inert = actions.inert = ticket.inert = false;
     delete shop.dataset.busy;
+    if (returnCup) blendInfo();
     request();
   }
   // Work with a copy during each gesture. A single undo removes exactly that pour.
@@ -13045,6 +13098,7 @@ const tea = (() => {
       velocity: 0,
       travel: 0,
       startMix: d.mix,
+      width: Math.min(canvas.clientWidth, canvas.clientHeight),
     };
     fx = { sip: sip / 5 };
     if (kind === 'pour' || kind === 'autoPour' || kind === 'milk') {
@@ -13120,27 +13174,29 @@ const tea = (() => {
       }
     } else if (kind === 'mix' || kind === 'autoMix') {
       const auto = kind === 'autoMix';
-      const velocity = auto
-        ? Math.cos(elapsed / 68)
-        : clamp(a.velocity / (canvas.clientWidth * 0.086), -1, 1);
+      const velocity = auto ? Math.cos(elapsed / 68) : clamp(a.velocity / (a.width * 0.12), -1, 1);
       if (!auto) a.velocity *= Math.pow(0.84, dt / 16);
       const power = auto ? 1 : Math.min(1, Math.abs(velocity) * 2);
       if (auto) a.travel += dt / 16;
+      const previous = d.mix;
       d.mix = Math.min(100, Math.floor(a.startMix + a.travel));
       if (!reduced) {
-        fx.tilt = velocity * 0.24;
-        fx.energy = power;
+        const follow = 1 - Math.exp(-dt / 44);
+        fx.tilt = (fx.tilt || 0) * (1 - follow) + velocity * 0.18 * follow;
+        fx.energy = (fx.energy || 0) * (1 - follow) + power * follow;
         fx.dx = auto
           ? Math.sin(elapsed / 68) * 73
-          : clamp(((a.x - a.anchor) / canvas.clientWidth) * 600, -100, 100);
+          : (fx.dx || 0) * (1 - follow) + clamp(((a.x - a.anchor) / a.width) * 610, -79, 79) * follow;
       }
       gameAudio.loop(power > 0.13 ? 'shake' : null, 0.9 + power * 0.18);
-      blendInfo();
-      if (d.mix >= 100) {
-        stop();
+      // Crossing 100% unlocks the next step. Keep pointer capture, cup inertia
+      // and audio alive for as long as the player wants to shake this cup.
+      if (previous < 100 && d.mix === 100) {
+        if (auto) stop();
+        else save();
         render();
         tone('spark');
-      }
+      } else if (d.mix !== previous) blendInfo();
     } else if (kind === 'seal') {
       const t = clamp(elapsed / (reduced ? 150 : 610), 0, 1);
       fx.seal = clamp(t * 2.5, 0, 1);
@@ -13179,6 +13235,17 @@ const tea = (() => {
         fx.pouring = pulse.milk ? 'milk' : 'tea';
       }
     }
+    if (fx.settle) {
+      const s = fx.settle;
+      const t = clamp((time - s.at) / 315, 0, 1);
+      const fade = (1 - t) ** 2;
+      fx.dx = s.dx * fade * Math.cos(3.8 * t);
+      fx.tilt = s.tilt * fade * Math.cos(5 * t);
+      fx.energy = s.energy * fade;
+      if (t >= 1) delete fx.settle;
+      else request();
+    }
+    fx.shakeHint = d.stage === 3 && !motion && !fx.settle;
     teaArt.cup(p, display, fx, time);
     if (fx.falls && !Object.values(fx.falls).some((start) => time - start < 600)) {
       delete fx.falls;
@@ -13201,7 +13268,7 @@ const tea = (() => {
     function down(e) {
       if (!e.isPrimary || e.button !== 0 || motion || popup.open || shop.hidden) return;
       if (d.stage === 1 || d.stage === 2) begin('pour', e, id);
-      else if (d.stage === 3 && d.mix < 100) begin('mix', e);
+      else if (d.stage === 3) begin('mix', e);
       else if (d.stage === 5) taste();
     }
     function up(e) {
@@ -13225,8 +13292,8 @@ const tea = (() => {
       const delta = e.clientX - motion.x;
       motion.x = e.clientX;
       motion.velocity += delta;
-      motion.travel +=
-        Math.min(Math.abs(delta), canvas.clientWidth * 0.28) / Math.min(7, canvas.clientWidth * 0.017);
+      // About five 1/3-width round trips, with no time limit.
+      motion.travel += Math.min(Math.abs(delta) / motion.width, 0.36) * 30;
     });
     if (el !== canvas)
       el.onclick = (e) => {
@@ -13248,7 +13315,7 @@ const tea = (() => {
         '<div><b>加料、倒茶</b>选最多三种小料。点茶壶加一份，长按连倒，换壶可以混搭。茶占整杯的 20% 到 80%。点「撤回」取出上一份。</div></li>' +
         '<li>' +
         icon('rotate') +
-        '<div><b>摇匀、封杯</b>点奶壶混搭不同的奶，再调糖冰。左右拖杯子或自动摇匀。自由调配时可以保留分层，摇到一半也能封杯。</div></li>' +
+        '<div><b>摇匀、封杯</b>调好糖冰，按住杯子左右摇，松手暂停。摇到 100% 还能接着摇，尽兴后点「去封杯」。也可以自动摇匀。自由调配时能保留分层或奶纹。</div></li>' +
         '<li>' +
         icon('star') +
         '<div><b>客人的星星</b>小料、茶奶配比、糖冰各一星。绿点标出配料，每种原料占整杯的比例可相差 5 个百分点。每单第一次满星得 10 金币和 10 经验。成品可试喝、存图或收藏。</div></li></ul>' +
@@ -13388,7 +13455,7 @@ const tea = (() => {
       return {
         key,
         target: canvas,
-        text: '按住杯子左右来回摇，直到 100%',
+        text: d.order === -1 ? '左右摇杯子，也能直接保留现在的层次' : '按住左右摇到 100%，中途可以松手',
         path: [
           [0.35, 0.5],
           [0.65, 0.5],
@@ -13396,6 +13463,7 @@ const tea = (() => {
           [0.65, 0.5],
         ],
       };
+    if (d.stage === 3) return { key, target: '#tea-next', text: '摇匀啦！还能继续摇，想停就点这里封杯' };
     if (d.stage === 4) return { key, target: '#tea-seal', text: '选好杯贴和颜色后，点这里封杯' };
     return { key, target: '#tea-next', text: '准备好了，点这里继续' };
   });
@@ -13571,7 +13639,20 @@ const dessertRecipe = (() => {
       g.points.length > 0 &&
       g.points.length <= limit &&
       g.points.every(point) &&
+      (g.flow === undefined ||
+        (kind === 'ice' &&
+          items === m.sauces &&
+          Array.isArray(g.flow) &&
+          g.flow.length === g.points.length &&
+          g.flow.every((n) => Number.isFinite(n) && n >= 0.4 && n <= 2.5))) &&
       (g.pool === undefined || (kind === 'ice' && Number.isFinite(g.pool) && g.pool >= 0 && g.pool <= 1)) &&
+      (g.doses === undefined ||
+        (kind === 'cake' &&
+          items === m.decor &&
+          g.id < 3 &&
+          Array.isArray(g.doses) &&
+          g.doses.length === g.points.length &&
+          g.doses.every((v) => Number.isFinite(v) && v >= 0.4 && v <= 1.3))) &&
       (g.size === undefined || [0.7, 1, 1.3].includes(g.size));
     return (
       !!d &&
@@ -13592,7 +13673,7 @@ const dessertRecipe = (() => {
         (kind === 'ice' &&
           Array.isArray(d.scoops) &&
           d.scoops.length === d.layers.length &&
-          d.scoops.every((p) => point(p) && Math.abs(p[0]) <= 0.25 && p[1] >= 0.8 && p[1] <= 1.15))) &&
+          d.scoops.every((p) => point(p) && Math.abs(p[0]) <= 0.25 && p[1] >= 0.62 && p[1] <= 1.19))) &&
       (d.lines === undefined ||
         (kind === 'cake' &&
           Array.isArray(d.lines) &&
@@ -13708,11 +13789,306 @@ const dessertRecipe = (() => {
   return { fresh, valid, flavors, ticket, grade, mastered, reward, title, signature, coverage };
 })();
 
+// A sauce trail is a shallow height field. Pooling, sagging and drips share
+// the same surface, so wet joins have one reflection instead of stamped dots.
+const iceSyrup = (() => {
+  // Body, reflected light, travel on a steep face, time to settle, opacity.
+  const sauces = [
+    [[68, 27, 15], [139, 74, 49], 0.8, 1860, 251],
+    [[177, 17, 38], [251, 72, 78], 0.93, 1420, 225],
+    [[151, 58, 7], [255, 167, 55], 1.17, 1250, 224],
+    [[224, 194, 143], [255, 250, 225], 0.81, 1700, 248],
+  ];
+  const K = 1.45,
+    w = 600,
+    h = 992;
+  let height, buffer, ctx, pixels, glaze, q, cache;
+  function allocate() {
+    height = new Float32Array(w * h);
+    buffer = surface(w, h);
+    ctx = buffer.getContext('2d');
+    pixels = ctx.createImageData(w, h);
+    glaze = surface(w, h);
+    q = glaze.getContext('2d');
+  }
+  const times = new WeakMap();
+  // Only volume and the path belong in saved works. Age affects the live
+  // counter for a moment; the album always draws the settled result.
+  function add(g, now) {
+    if (!times.has(g)) times.set(g, []);
+    times.get(g).push(now);
+  }
+  function makeRoom(g) {
+    // Long squeezes stay responsive at the draft limit. Thin out old travel
+    // samples and keep the larger local dose (a pause or a drip).
+    const stamps = times.get(g);
+    const points = [],
+      flow = [],
+      ages = [];
+    for (let i = 0; i < g.points.length; i += 2) {
+      const j = i === 0 ? 0 : i === g.points.length - 2 || g.flow[i + 1] > g.flow[i] ? i + 1 : i;
+      points.push(g.points[j]);
+      flow.push(g.flow[j]);
+      ages.push(stamps[j]);
+    }
+    g.points = points;
+    g.flow = flow;
+    times.set(g, ages);
+  }
+  function wet(g, now) {
+    const stamp = times.get(g)?.at(-1);
+    return stamp !== undefined && now - stamp < sauces[g.id][3];
+  }
+  function pool(g, now) {
+    const active = times.get(g);
+    if (!active?.length) return;
+    const t = clamp((now - active.at(-1) - 70) / 860, 0, 1);
+    g.pool = +t.toFixed(2);
+    const i = g.flow.length - 1;
+    if (i >= 0 && t > 0) g.flow[i] = Math.max(g.flow[i], +(1 + 1.21 * t).toFixed(2));
+  }
+  const colors = ['#572512', '#de2d46', '#ca600d', '#ffefd1'];
+  function nozzle(p, id, x, y, size) {
+    p.save();
+    p.translate(x, y);
+    p.rotate(-0.92 * clamp((x + 100) / 200, 0, 1));
+    p.lineCap = 'round';
+    p.beginPath();
+    p.moveTo(0, 0);
+    p.quadraticCurveTo(0, -22, 14, -39);
+    p.lineWidth = 10 * size;
+    p.strokeStyle = colors[id];
+    p.stroke();
+    p.lineWidth = 2.5 * size;
+    p.strokeStyle = '#fff7d675';
+    p.stroke();
+    p.translate(13, -38);
+    p.rotate(-2.65);
+    p.drawImage(art['syrup' + id], -33, -6, 66, 197);
+    p.restore();
+  }
+  function render(p, g, v, now) {
+    if (!g.points.length) return;
+    const [base, light, speed, duration, alpha] = sauces[g.id];
+    const age = now === undefined ? null : times.get(g);
+    const radius = 8.8 * (g.size || 1);
+    let l = w,
+      r = 0,
+      top = h,
+      bottom = 0;
+    function bead(x, y, rad) {
+      const u = (x + 205) * K,
+        z = (y + 20) * K;
+      const a = rad * K,
+        a2 = a * a;
+      const x0 = Math.max(2, Math.floor(u - a)),
+        x1 = Math.min(w - 3, Math.ceil(u + a));
+      const y0 = Math.max(2, Math.floor(z - a)),
+        y1 = Math.min(h - 7, Math.ceil(z + a));
+      if (x0 > x1 || y0 > y1) return;
+      l = Math.min(x0, l);
+      r = Math.max(x1, r);
+      top = Math.min(y0, top);
+      bottom = Math.max(y1, bottom);
+      for (let j = y0; j <= y1; j++) {
+        const d = a2 - (j - z) ** 2;
+        const k = j * w;
+        for (let i = x0; i <= x1; i++) {
+          const mass = d - (i - u) ** 2;
+          if (mass > height[k + i]) height[k + i] = mass;
+        }
+      }
+    }
+    function slope(x, y) {
+      // Pick the nearest scoop. The topping runs outwards over the crown,
+      // then mostly down the front face, slowing near the next scoop.
+      let best = Infinity,
+        tilt = 0;
+      for (const ball of v.balls) {
+        const u = (x - ball.x) / (145 * ball.size);
+        const t = (y - ball.y) / (120 * ball.size);
+        const distance = u * u + t * t;
+        if (distance < best) {
+          best = distance;
+          tilt = clamp(-t * u * 0.76, -0.42, 0.42);
+        }
+      }
+      return tilt;
+    }
+    function drip(x, y, rad, len, tilt) {
+      const n = Math.ceil(len / 1.85);
+      const spread = Math.min(1, len / rad);
+      for (let j = 1; j <= n; j++) {
+        const t = j / n,
+          z = len * t;
+        const neck = Math.min(1, len / (rad * 3));
+        const breadth = 1.08 - 0.57 * neck * Math.sin(Math.PI * t ** 0.69) + 0.32 * (1 - t) ** 3;
+        bead(
+          x + tilt * z * (1 - t * 0.48) + 1.75 * Math.sin(z / 12 + y / 18) * t,
+          y + z,
+          rad * breadth * spread,
+        );
+      }
+    }
+    let points = g.points.map(([u, z], i) => {
+      const t = age?.[i] === undefined ? 1 : clamp((now - age[i]) / duration, 0, 1);
+      const volume = g.flow?.[i] ?? (i === g.points.length - 1 ? 1 + (g.pool || 0) : 1);
+      return [u * 145, z * v.height, volume, 1 - (1 - t) ** 2.4];
+    });
+    for (let pass = 0; pass < 3; pass++) {
+      points = points.map((a, i) => {
+        if (i === 0 || i === points.length - 1) return a;
+        return a.map((value, j) =>
+          j >= 2 ? value : value * 0.5 + 0.25 * (points[i - 1][j] + points[i + 1][j]),
+        );
+      });
+    }
+    let path = 0,
+      next = 19 + 18 * (1 + Math.cos(points[0][1] * 0.3)),
+      last;
+    const total = points.reduce(
+      (sum, [x, y], i) => (i ? sum + Math.hypot(x - points[i - 1][0], y - points[i - 1][1]) : 0),
+      0,
+    );
+    for (let i = 0; i < points.length; i++) {
+      const [x, y, dose, t] = points[i];
+      const tilt = slope(x, y);
+      const slopePhase = x / 28 + y / 24;
+      const wave = Math.cos(slopePhase) * 0.39 + Math.cos(1.63 * slopePhase) * 0.15;
+      const sag = t * speed * (7 + 8 * dose) * (1 + wave);
+      const u = x + sag * tilt,
+        z = y + sag;
+      const rad = radius * dose ** 0.78 * (0.86 + 0.2 * t + 0.095 * Math.cos(x * 0.09 + y * 0.063));
+      if (last) {
+        const dist = Math.hypot(u - last[0], z - last[1]);
+        const n = Math.ceil(dist / 1.9);
+        for (let j = 1; j < n; j++) {
+          const a = j / n;
+          bead(last[0] + a * (u - last[0]), last[1] + a * (z - last[1]), last[2] + a * (rad - last[2]));
+        }
+        // Anchor drip sites to the deposited line. Measuring the moving edge
+        // would jump from sample to sample as the sauce slides downhill.
+        path += Math.hypot(x - points[i - 1][0], y - points[i - 1][1]);
+      }
+      bead(u, z, rad);
+      const tail = i === points.length - 1;
+      const pool = Math.max(0, dose - 1.2);
+      const gather = (1 + Math.sin(x * 0.069 + y * 0.153)) * 0.5;
+      if ((path >= next && path < total - 26) || tail || pool > 0.22) {
+        const flow = tail || pool ? 18 + gather * 13 + pool * 63 : 21 + 42 * gather;
+        const len = flow * t * speed * (g.size || 1);
+        const breadth = Math.min(rad, radius * 1.23) * (tail ? 0.94 : 0.61 + 0.24 * gather);
+        drip(u, z, breadth, len, tilt);
+        if (tail || pool > 0.22) {
+          // Elongate the puddle near the nozzle into the head of the run.
+          for (let j = 1; j <= 6; j++) {
+            const f = j / 6;
+            const dy = Math.min(len * 0.55, rad * 1.65) * f;
+            bead(u + tilt * dy, z + dy, rad * (1 - 0.45 * f));
+          }
+        }
+        next = path + 64 + 28 * Math.sin(path / 17 + y / 14);
+      }
+      last = [u, z, rad];
+    }
+    if (l > r) return;
+    // Smooth the joins with neighbouring samples, as surface tension would.
+    // Keep the field edge empty so no material leaks across successive strokes.
+    for (let j = top; j <= bottom; j++) {
+      let a = 0;
+      for (let i = j * w + l; i <= j * w + r; i++) {
+        const v = height[i];
+        height[i] = (a + v * 2 + height[i + 1]) * 0.25;
+        a = v;
+      }
+    }
+    for (let x = l; x <= r; x++) {
+      let a = 0;
+      for (let i = top * w + x; i <= bottom * w + x; i += w) {
+        const v = height[i];
+        height[i] = (a + v * 2 + height[i + w]) * 0.25;
+        a = v;
+      }
+    }
+    const data = pixels.data;
+    // The gradient of the rounded surface controls highlights and edge shade.
+    // Only shade the bounding box affected by this pour.
+    for (let y = top; y <= bottom + 5; y++) {
+      for (let x = l; x <= r + 1; x++) {
+        const i = y * w + x;
+        const z = Math.sqrt(height[i]);
+        const k = i * 4;
+        if (z < 0.25) {
+          data[k + 3] = height[i - w * 4 - 1] > 1 ? 61 : 0;
+          data[k] = 77;
+          data[k + 1] = 29;
+          data[k + 2] = 8;
+          continue;
+        }
+        const nx = (height[i - 1] - height[i + 1]) * 0.25;
+        const ny = (height[i - w] - height[i + w]) * 0.25;
+        const inv = 1 / Math.sqrt(nx * nx + ny * ny + z * z);
+        const lit = clamp((0.78 * z - 0.43 * nx - 0.47 * ny) * inv, 0, 1);
+        const spec = Math.max(0, (0.836 * z - 0.232 * nx - 0.493 * ny) * inv);
+        const gloss = spec ** 38 * 0.68 + Math.max(0, lit - 0.84) * 0.65;
+        for (let c = 0; c < 3; c++) {
+          const body = base[c] + (light[c] - base[c]) * lit * 0.83;
+          data[k + c] = body + (255 - body) * gloss;
+        }
+        data[k + 3] = alpha * clamp(z * 0.25, 0, 1);
+      }
+    }
+    const width = r - l + 2,
+      rows = bottom - top + 6;
+    ctx.putImageData(pixels, 0, 0, l, top, width, rows);
+    p.drawImage(buffer, l, top, width, rows, l / K - 205, top / K - 20, width / K, rows / K);
+    for (let j = top; j <= bottom; j++) height.fill(0, j * w + l, j * w + r + 1);
+  }
+  // Cache cured trails as one transparent sheet. Long presses and the few
+  // seconds after release only recalculate the drops which are still moving.
+  function draw(p, d, v, now, active) {
+    if (!d.paint.length) return;
+    if (!height) allocate();
+    const count =
+      now === undefined ? d.paint.length - (active ? 1 : 0) : d.paint.findIndex((g) => wet(g, now));
+    const dry = count === -1 ? d.paint.length : count;
+    if (
+      !cache ||
+      cache.cup !== d ||
+      cache.layers !== v.height ||
+      cache.scoop !== d.scoops?.at(-1) ||
+      cache.n > dry ||
+      (cache.n && cache.last !== d.paint[cache.n - 1])
+    ) {
+      q.setTransform(1, 0, 0, 1, 0, 0);
+      q.clearRect(0, 0, w, h);
+      q.setTransform(K, 0, 0, K, 205 * K, 20 * K);
+      cache = { cup: d, layers: v.height, scoop: d.scoops?.at(-1), n: 0 };
+    }
+    for (; cache.n < dry; cache.n++) {
+      cache.last = d.paint[cache.n];
+      render(q, cache.last, v);
+    }
+    if (dry) p.drawImage(glaze, -205, -20, w / K, h / K);
+    for (let i = dry; i < d.paint.length; i++) render(p, d.paint[i], v, now);
+  }
+  return { add, wet, pool, makeRoom, draw, nozzle };
+})();
+
 // A counter, a small album tile and an exported card all render the same design.
 // World origin is the centre of the cake top, or the top of the highest scoop.
 const dessertArt = (() => {
-  const gap = 148;
-  const stackHeight = (d) => 238 + gap * Math.max(0, d.layers.length - 1);
+  // The same stack is used for the camera, contacts, sauce and bite masks.
+  function scoopStack(d) {
+    const balls = [];
+    for (let i = d.layers.length - 1; i >= 0; i--) {
+      const [bias, size] = d.scoops?.[i] || [0, 1];
+      const above = balls[i + 1];
+      const y = above ? above.y + 74 * (size + above.size) : 120 * size;
+      balls[i] = { x: bias * 145, y, size, bias };
+    }
+    return balls;
+  }
   const cakeDepth = (d) => (d.layers.length ? 64 + (d.layers.length - 1) * 90 : 0);
   const coneHeight = [380, 208, 220];
   const sizes = {
@@ -13746,14 +14122,15 @@ const dessertArt = (() => {
     [83, 91],
   ];
   for (const dims of Object.values(sizes)) dims.push(...extras);
-  const iceMask = surface(750, 1440);
+  const iceMask = surface(750, 1590);
   function view(kind, d, w, h, writing = false) {
     if (writing) return { writing: true, scale: Math.min(w / 570, h / 510), x: w * 0.5, y: h * 0.48 };
     const cake = kind === 'cake',
       empty = !d.layers.length;
-    const height = stackHeight(d),
+    const balls = cake ? [] : scoopStack(d);
+    const height = balls.length ? balls[0].y + 118 * balls[0].size : 238,
       depth = cakeDepth(d);
-    const seat = empty ? 0 : height - [55, 65, 68][d.base];
+    const seat = empty ? 0 : height - [55, 65, 68][d.base] * (balls[0]?.size || 1);
     const closeup = d.stage === 1 || d.stage === 2;
     const bottom = cake ? depth + 183 : seat + coneHeight[d.base] + (d.base === 0 ? 85 : 49);
     const top = cake ? (empty ? 204 : 270) : empty ? 235 : 155;
@@ -13768,6 +14145,7 @@ const dessertArt = (() => {
       const scale = Math.min(w / 440, area / (bottom + above));
       return {
         height,
+        balls,
         depth,
         seat,
         scale,
@@ -13778,10 +14156,11 @@ const dessertArt = (() => {
     }
     if (closeup) {
       const above = d.stage === 1 ? (cake ? 141 : 58) : cake ? 264 : 157;
-      const below = cake ? depth + 104 : height + 52;
+      const below = cake ? depth + 104 : Math.max(height, 238) + 52;
       const scale = Math.min(w / (cake ? 596 : 406), h / (above + below));
       return {
         height,
+        balls,
         depth,
         seat,
         scale,
@@ -13790,7 +14169,15 @@ const dessertArt = (() => {
       };
     }
     const scale = Math.min(w / (cake ? 716 : 500), h / (top + bottom));
-    return { height, depth, seat, scale, x: w / 2, y: top * scale + (h - scale * (top + bottom)) * 0.64 };
+    return {
+      height,
+      balls,
+      depth,
+      seat,
+      scale,
+      x: w / 2,
+      y: top * scale + (h - scale * (top + bottom)) * 0.64,
+    };
   }
   const position = (kind, v, [x, y]) => (kind === 'cake' ? [x * 250, y * 72 - 21] : [x * 145, y * v.height]);
   function relative(kind, v, x, y) {
@@ -13857,38 +14244,6 @@ const dessertArt = (() => {
   }
   // Draw on an alpha mask of the actual scoops. Syrup and sugar can never
   // spill onto the cone, empty air or a part already eaten.
-  function syrup(p, g, v) {
-    const [, dark, light] = sauces[dessertMenu.get('ice').sauces[g.id][1]];
-    const path = new Path2D();
-    const points = g.points.map((pt) => position('ice', v, pt));
-    path.moveTo(...points[0]);
-    for (let i = 1; i < points.length; i++) {
-      const [x, y] = points[i - 1],
-        [u, z] = points[i];
-      path.quadraticCurveTo(x, y, (x + u) / 2, (y + z) / 2);
-    }
-    const [x, y] = points.at(-1);
-    path.lineTo(x + 0.1, y + 0.1);
-    p.lineJoin = p.lineCap = 'round';
-    for (const [offset, width, color] of [
-      [4, 20, '#60291058'],
-      [0, 18, dark],
-      [-2, 13, light],
-      [-5, 3, '#fff6dc9c'],
-    ]) {
-      p.save();
-      p.translate(0, offset);
-      p.strokeStyle = color;
-      p.lineWidth = width * (g.size || 1);
-      p.stroke(path);
-      p.restore();
-    }
-    const r = (g.size || 1) * (10 + 10 * (g.pool || 0));
-    const len = (g.pool || 0) * r;
-    oval(p, x, y + len, r, r * 1.15 + len, dark);
-    oval(p, x - 1, y + len - 1, r * 0.78, r * 0.91 + len, light);
-    oval(p, x - r * 0.38, y - r * 0.35, r * 0.32, r * 0.21, '#fff9dcca');
-  }
   function sprinkles(p, x, y, seed) {
     const random = rng(seed);
     for (let i = 0; i < 46; i++) {
@@ -13912,10 +14267,10 @@ const dessertArt = (() => {
   }
   function marks(kind, d, v) {
     return d.marks.flatMap((group) =>
-      group.points.map((point) => {
+      group.points.map((point, index) => {
         const [x, y] = position(kind, v, point);
         const [w, h] = sizes[kind][group.id];
-        const factor = group.size || 1;
+        const factor = (group.size || 1) * (group.doses?.[index] ?? 1);
         return { id: group.id, x, y, w: w * factor, h: h * factor, point };
       }),
     );
@@ -13936,28 +14291,27 @@ const dessertArt = (() => {
     q.clearRect(0, 0, iceMask.width, iceMask.height);
     q.setTransform(1.8, 0, 0, 1.8, 375, 400);
     for (let i = 0; i < left; i++) {
-      const top = i === n - 1,
-        y = (n - i - 1) * gap + (top ? fx.drop || 0 : 0),
-        w = 300 - i * 8;
-      const [bias, size] = d.scoops?.[i] || [0, 1];
-      const px = bias * 145,
-        py = y + 120 + (1 - size) * 52;
+      const { x: px, y, size, bias } = v.balls[i];
+      const py = y + (i === n - 1 ? fx.drop || 0 : 0);
+      const w = 300 - i * 8;
       if (i) {
         q.globalCompositeOperation = 'source-atop';
-        shadow(q, px, py + 91, 152 * size, 58, 0.69);
+        shadow(q, px, py + 91 * size, 152 * size, 58 * size, 0.69);
         q.globalCompositeOperation = 'source-over';
       }
       center(q, 'iceScoop' + d.layers[i], px, py, w * size, (244 - i * 4) * size, bias * 0.46);
     }
+    const top = v.balls[left - 1];
+    const eatenEdge = top.y - 120 * top.size;
     const pieces = marks('ice', d, v);
     q.globalCompositeOperation = 'source-atop';
-    for (const g of d.paint) syrup(q, g, v);
+    iceSyrup.draw(q, d, v, fx.time, !!fx.point);
     pieces.forEach(({ id, x, y }, i) => {
       if (id === 5) sprinkles(q, x, y, i + 374);
     });
     q.globalCompositeOperation = 'source-over';
     for (const { id, x, y, w, h } of pieces) {
-      if (id === 5 || y < gap * (n - left)) continue;
+      if (id === 5 || y < eatenEdge) continue;
       const angle = id === 3 ? (x < 0 ? -0.46 : 0.46) : Math.sin(x * 0.08) * 0.18;
       shadow(q, x, y + 6, w * 0.62, 17);
       center(
@@ -13971,7 +14325,7 @@ const dessertArt = (() => {
       );
     }
     if (bites % 2) {
-      const y = (n - left) * gap;
+      const y = top.y - 120;
       q.globalCompositeOperation = 'destination-out';
       q.fillStyle = '#000';
       q.beginPath();
@@ -13985,7 +14339,7 @@ const dessertArt = (() => {
       q.fill();
       q.globalCompositeOperation = 'source-over';
     }
-    p.drawImage(iceMask, -375 / 1.8, -400 / 1.8, 750 / 1.8, 800);
+    p.drawImage(iceMask, -375 / 1.8, -400 / 1.8, 750 / 1.8, iceMask.height / 1.8);
     if (d.base !== 0) {
       // Put the front lip of the cup in front of the bottom scoop.
       const w = d.base === 1 ? 305 : 324,
@@ -14035,14 +14389,14 @@ const dessertArt = (() => {
     p.restore();
     const u = pick ? pick.x * 210 : -90,
       t = pick ? pick.y * 120 : 7;
-    const size = pick ? Math.min(1, pick.amount) : 0;
+    const size = pick ? Math.min(1, pick.amount / 2.1) : 0;
     p.translate(u, t);
     const sign = pick?.mirror ? -1 : 1;
     p.scale(sign, 1);
     shadow(p, 45, 28, 125, 31, 0.52);
     center(p, 'iceSpoon', 58, -19, 212, 87, -0.32);
     if (size > 0)
-      center(p, 'iceScoop' + fx.flavor, 0, -13, 99 * Math.sqrt(size), 84 * Math.sqrt(size), size * -0.36);
+      center(p, 'iceScoop' + fx.flavor, 0, -13, 132 * Math.sqrt(size), 114 * Math.sqrt(size), size * -0.36);
     p.restore();
   }
   function plate(p, y) {
@@ -14057,11 +14411,16 @@ const dessertArt = (() => {
       p.translate(0, -21);
       p.scale(1, 0.36);
       const path = new Path2D();
-      for (const [x, y] of g.points)
-        path.lineTo(
-          (x * Math.cos(turn) + y * Math.sin(turn)) * 250,
-          (y * Math.cos(turn) - x * Math.sin(turn)) * 200,
-        );
+      const points = g.points.map(([x, y]) => [
+        (x * Math.cos(turn) + y * Math.sin(turn)) * 250,
+        (y * Math.cos(turn) - x * Math.sin(turn)) * 200,
+      ]);
+      path.moveTo(...points[0]);
+      for (let i = 1; i < points.length; i++) {
+        const [x, y] = points[i - 1],
+          [u, v] = points[i];
+        path.quadraticCurveTo(x, y, (x + u) / 2, (y + v) / 2);
+      }
       const [a, b] = g.points.at(-1);
       path.lineTo(
         (a * Math.cos(turn) + b * Math.sin(turn)) * 250 + 0.1,
@@ -14260,10 +14619,30 @@ const dessertArt = (() => {
     p.restore();
     for (const { id, x, point, w, h } of marks('cake', d, {})) {
       const y = point[1] * 216;
+      const pull =
+        fx.finish?.point === point ? Math.sin(Math.PI * clamp((fx.time - fx.finish.time) / 210, 0, 1)) : 0;
       shadow(p, x + 3, y + 8, w * 0.62, h * 0.37, 0.54);
-      center(p, dessertMenu.get('cake').decor[id][1], x, y - h * 0.19, w, h);
+      center(
+        p,
+        dessertMenu.get('cake').decor[id][1],
+        x,
+        y - h * (0.09 + 0.05 * pull),
+        w,
+        h * (1 + 0.1 * pull),
+        id < 3 ? Math.sin(x * 0.037 + y) * 0.14 : 0,
+      );
     }
-    if (fx.point) center(p, 'cakeBag', fx.point[0] * 250 + 72, fx.point[1] * 216 - 77, 149, 161);
+    if (fx.point) {
+      const x = fx.point[0] * 250,
+        y = fx.point[1] * 216;
+      p.save();
+      p.translate(x, y);
+      // Pivot around the tip while crossing the cake, keeping the bag in view.
+      p.rotate(-1.47 * clamp((x + 105) / 275, 0, 1));
+      shadow(p, 36, -17, 60, 23, 0.33);
+      center(p, 'cakeBag', 61, -67, 137, 148);
+      p.restore();
+    }
   }
   function draw(p, kind, d, v, fx = {}) {
     p.save();
@@ -14283,7 +14662,7 @@ const dessertArt = (() => {
     }
     if (fx.point) {
       const [x, y] = position(kind, v, fx.point);
-      if (kind === 'ice') center(p, 'syrup' + d.sauce, x + 49, y - 93, 72, 215, -2.65);
+      if (kind === 'ice') iceSyrup.nozzle(p, d.sauce, x, y, fx.size);
       else center(p, d.stage === 1 ? 'cakeKnife' : 'cakeBag', x + 76, y - 83, 164, 173);
     }
     p.restore();
@@ -14326,7 +14705,7 @@ const coffeeRecipe = (() => {
     hints: [
       '转圈磨豆，压实后接浓缩',
       '长按杯面倒奶，松手就停',
-      '选一张参考图，亲手画出花纹',
+      '选花样跟着画，也能自由发挥',
       '点一下杯子，尝一口吧！',
     ],
     roasts: [
@@ -14362,6 +14741,115 @@ const coffeeRecipe = (() => {
       pattern,
     })),
   };
+  // A lesson records the gesture with its stroke. Changing the selected tile
+  // must never repaint an earlier pour, even after reloading a draft.
+  const press = (text, x, y, ms) => ({ text, kind: 'press', tool: 0, path: [[x, y]], ms });
+  const dot = (text, x, y) => ({ text, kind: 'dot', tool: 2, path: [[x, y]], ms: 150 });
+  const cut = {
+    text: '从绿点向下划，拉出尖尾',
+    kind: 'cut',
+    tool: 1,
+    path: [
+      [0, -0.69],
+      [0, 0.74],
+    ],
+    ms: 750,
+  };
+  const zigzag = [
+    [0, 0.46],
+    [-0.33, 0.35],
+    [0.33, 0.18],
+    [-0.29, 0],
+    [0.24, -0.18],
+    [-0.17, -0.36],
+    [0, -0.51],
+  ];
+  const lessons = [
+    [press('按住绿点，圈满松手', 0, -0.07, 700), cut],
+    [
+      press('按住绿点，挤底层花瓣', 0, 0.29, 580),
+      press('上移，按住挤第二层', 0, -0.04, 490),
+      press('再往上挤一小朵', 0, -0.36, 410),
+      cut,
+    ],
+    [{ text: '按住绿点，左右摆着上移', kind: 'wave', tool: 0, path: zigzag, ms: 1780 }, cut],
+    [
+      press('按住绿点，挤圆脸', 0, 0.09, 700),
+      press('按住挤左耳', -0.44, -0.34, 340),
+      press('按住挤右耳', 0.44, -0.34, 340),
+      dot('轻点绿点，画左眼', -0.22, 0.04),
+      dot('轻点绿点，画右眼', 0.22, 0.04),
+      dot('点一下鼻尖', 0, 0.18),
+    ],
+  ];
+  lessons.forEach((list, id) =>
+    list.forEach((step, i) => {
+      step.code = id * 10 + i;
+      step.label = i + 1 + '/' + list.length + ' · ' + step.text;
+    }),
+  );
+  const lesson = (code) => lessons[Math.floor(code / 10)]?.[code % 10];
+  // Suppress tiny reversals from finger jitter. Each actual left/right
+  // movement adds a pair of fronds, even when the player pauses mid-leaf.
+  function waves(strokes) {
+    const swings = [];
+    for (const { pour, pts } of strokes) {
+      if (pour !== 20) continue;
+      let start = pts[0],
+        end = start,
+        dir = 0;
+      for (const pt of pts) {
+        const dx = pt[0] - end[0];
+        if (dir && dx * dir >= 0) end = pt;
+        else if (Math.abs(dx) > 0.115) {
+          if (dir) swings.push([start, end]);
+          start = end;
+          end = pt;
+          dir = Math.sign(dx);
+        }
+      }
+      if (dir) swings.push([start, end]);
+    }
+    return swings;
+  }
+  function fill(step, s) {
+    if (!s) return 0;
+    const { pts } = s;
+    if (step.kind === 'dot') return 1;
+    if (step.kind === 'press') return Math.min(1, (pts.at(-1)[2] / 0.32) ** 2);
+    if (step.kind === 'cut') {
+      const start = pts[0][1],
+        end = pts.at(-1)[1];
+      return start < 0 ? Math.max(0, Math.min(1, (end - start) / (0.62 - start))) : 0;
+    }
+    return Math.min(1, waves([s]).length / 5);
+  }
+  // A guided prefix may be followed by freehand details. No grading credit
+  // is given for the preview or for selecting a reference.
+  function track(d) {
+    const first = d.strokes[0]?.pour;
+    const id = first === undefined ? d.pattern : Math.floor(first / 10);
+    const list = lessons[id] || [];
+    let n = 0,
+      index = 0;
+    for (const s of d.strokes) {
+      const step = list[index];
+      if (!step || s.pour !== step.code) break;
+      n++;
+      if (
+        step.kind === 'wave'
+          ? waves(d.strokes.slice(0, n)).length >= 4
+          : fill(step, s) >= (step.kind === 'cut' ? 0.78 : 0.3)
+      )
+        index++;
+    }
+    return {
+      id,
+      n,
+      done: !!n && index === list.length,
+      next: !d.bloom && id === d.pattern && n === d.strokes.length ? list[index] : null,
+    };
+  }
   const blank = (pattern = 0) => ({ pattern, bloom: 0, pull: 0, bend: 0, sway: 0, offset: 0, strokes: [] });
   const fresh = (order = -1) => ({
     stage: 0,
@@ -14409,6 +14897,8 @@ const coffeeRecipe = (() => {
     d.strokes.every(
       (s) =>
         integer(s?.tool, 0, 3) &&
+        (s.flow === undefined || s.flow === 1) &&
+        (s.pour === undefined || (integer(s.pour, 0, 35) && lesson(s.pour)?.tool === s.tool)) &&
         Array.isArray(s.pts) &&
         s.pts.length > 0 &&
         s.pts.length <= 360 &&
@@ -14426,6 +14916,12 @@ const coffeeRecipe = (() => {
   // change never edits the pixels, and selecting an icon cannot earn a star.
   function technique(d) {
     if (d.pull === 1) return 3; // cup stored by earlier versions
+    if (d.strokes[0]?.pour !== undefined && d.pattern !== 4) {
+      const path = track(d);
+      if (path.id !== d.pattern) return 0;
+      if (path.done) return 3;
+      if (path.next) return path.next.tool ? 2 : 1;
+    }
     const foam = [],
       drops = [];
     let swept = false,
@@ -14514,7 +15010,317 @@ const coffeeRecipe = (() => {
       d.offset,
       d.strokes,
     ]);
-  return { menu, fresh, blank, valid, ink, drawn, technique, flavors, ticket, grade, title, signature };
+  return {
+    menu,
+    fresh,
+    blank,
+    valid,
+    ink,
+    drawn,
+    lessons,
+    lesson,
+    track,
+    waves,
+    fill,
+    technique,
+    flavors,
+    ticket,
+    grade,
+    title,
+    signature,
+  };
+})();
+
+// Guided milk pools are rebuilt from recorded positions, volume and cut.
+// The live animation, demo, draft and export use the same drawing operations.
+const coffeePour = (() => {
+  const R = coffeeRecipe;
+  // A continuous variable-width stroke for milk and sauces. Interpolate the
+  // radius along the same quadratic as the centre, then fill the union once.
+  // Overlapping segments inside a bend must never acquire a darker rim.
+  function liquidPath(pts, width = 1, dy = 0) {
+    const path = new Path2D();
+    let last;
+    function knot(x, y, r) {
+      y += dy;
+      r *= width;
+      if (last) {
+        const [u, v, q] = last;
+        const d = Math.hypot(x - u, y - v);
+        if (d > Math.abs(r - q)) {
+          const a = Math.atan2(y - v, x - u);
+          const b = Math.acos((q - r) / d);
+          const l = Math.cos(a - b),
+            m = Math.sin(a - b);
+          const h = Math.cos(a + b),
+            k = Math.sin(a + b);
+          path.moveTo(u + q * l, v + q * m);
+          path.lineTo(x + r * l, y + r * m);
+          path.lineTo(x + r * h, y + r * k);
+          path.lineTo(u + q * h, v + q * k);
+          path.closePath();
+        }
+      }
+      path.moveTo(x + r, y);
+      path.arc(x, y, r, 0, tau);
+      last = [x, y, r];
+    }
+    if (pts.length) knot(...pts[0]);
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[i - 1],
+        b = pts[i],
+        c = pts[i + 1];
+      const pieces = Math.min(16, Math.max(2, Math.ceil(Math.hypot(c[0] - a[0], c[1] - a[1]) / 13)));
+      for (let j = 1; j <= pieces; j++) {
+        const t = j / pieces,
+          u = 0.5 * (1 - t) ** 2,
+          v = 0.5 * t * t;
+        const axis = (i) => a[i] * u + c[i] * v + b[i] * (1 - u - v);
+        knot(axis(0), axis(1), axis(2));
+      }
+    }
+    if (pts.length > 1) knot(...pts.at(-1));
+    return path;
+  }
+
+  function oval(p, x, y, w, h, color) {
+    p.beginPath();
+    p.ellipse(x, y, w, h, 0, 0, tau);
+    p.fillStyle = color;
+    p.fill();
+  }
+  function fluid(p, pts, color, width = 1, dy = 0) {
+    p.fillStyle = color;
+    p.fill(liquidPath(pts, width, dy));
+  }
+  const milk = (p) => gradient(p, -110, -190, 50, 200, '#fffdf3', '#fff9e7', '#fff6dc', '#f8e4bf');
+  function stroke(p, s) {
+    const cocoa = s.tool === 2;
+    let line = s.pts.map(([x, y, r]) => [x * 300, y * 300, r * 300]);
+    // Round short changes of direction while leaving both endpoints in place.
+    for (let pass = 0; pass < 4; pass++) {
+      line = line.map((pt, i) => {
+        if (!i || !line[i + 1]) return pt;
+        return pt.map((v, k) => v * 0.48 + (line[i - 1][k] + line[i + 1][k]) * 0.26);
+      });
+    }
+    if (s.tool === 0) {
+      fluid(p, line, '#efb77370', 1.13, 0.7);
+      fluid(p, line, '#b86c3880', 1.067, 0.9);
+      fluid(p, line, '#ffe4b9', 1.035);
+    }
+    if (cocoa) fluid(p, line, '#62270985', 1.15, 1.4);
+    fluid(p, line, cocoa ? '#53220f' : milk(p));
+    if (cocoa) fluid(p, line, '#ce774657', 0.29, -1.9);
+  }
+  function bloom(p, x, y, w, h, pinch, tip, stacked) {
+    // The stream parts the top first. Its lower wake pulls the point out last.
+    p.save();
+    p.translate(x, y);
+    p.scale(w, h);
+    const rings = stacked
+      ? [
+          [1.055, '#ffedc47d'],
+          [1.025, '#b0602d'],
+          [1, '#fff4d8'],
+          [0.96, '#f5d9ae'],
+        ]
+      : [
+          [1.095, '#ffe6b861'],
+          [1.055, '#bc6e36a8'],
+          [1.03, '#ffedbd'],
+          [1, '#bc6e36c4'],
+          [0.968, '#fff0cd'],
+          [0.948, '#c27d45cb'],
+          [0.92, '#ffefc7'],
+          [0.893, '#d29055ba'],
+        ];
+    rings.push([stacked ? 0.94 : 0.879, gradient(p, 0, -1, 0.27, 1, '#fffdf1', '#fff9e8', '#fff3d5')]);
+    for (const [k, color] of rings) {
+      p.save();
+      p.scale(k, k);
+      p.beginPath();
+      p.moveTo(0, -0.93 + 0.53 * pinch);
+      p.bezierCurveTo(-0.45, -0.98 - 0.31 * pinch, -1.03, -0.8, -1, -0.14);
+      p.bezierCurveTo(-0.97, 0.46, -0.52, 0.86 - 0.33 * tip, 0, 0.86 + 0.35 * tip);
+      p.bezierCurveTo(0.54, 0.86 - 0.33 * tip, 1, 0.41, 1, -0.17);
+      p.bezierCurveTo(1.01, -0.79, 0.48, -0.98 - 0.32 * pinch, 0, -0.93 + 0.53 * pinch);
+      p.fillStyle = color;
+      p.fill();
+      p.restore();
+    }
+    p.restore();
+  }
+  function bear(p, strokes) {
+    const spots = strokes.map((s) => {
+      const step = R.lesson(s.pour);
+      return [...position(s), Math.sqrt(R.fill(step, s))];
+    });
+    for (let i = 1; i < Math.min(3, spots.length); i++) {
+      const [x, y, f] = spots[i];
+      oval(p, x, y, 75 * f, 73 * f, '#f8d39e');
+      oval(p, x, y, 68 * f, 66 * f, milk(p));
+      oval(p, x, y, 43 * f, 42 * f, '#b97141');
+      oval(p, x, y, 36 * f, 35 * f, '#e8b57f');
+    }
+    const [x, y, f] = spots[0];
+    // Leave room to reach the eyes even for a quick press.
+    const size = 0.65 + 0.35 * f;
+    oval(p, x, y, 186 * size, 171 * size, '#ffe5b2ae');
+    oval(p, x, y, 181 * size, 166 * size, '#bc7741');
+    oval(p, x, y, 176 * size, 161 * size, milk(p));
+    for (const [u, v] of spots.slice(3, 5)) {
+      oval(p, u, v + 40, 28, 14, '#f5a07672');
+      oval(p, u, v, 15, 18, '#562810');
+      oval(p, u - 4, v - 6, 4, 4, '#fff');
+    }
+    if (spots[5]) {
+      const [u, v] = spots[5];
+      oval(p, u, v + 11, 55, 43, '#f7d6a5');
+      oval(p, u, v + 9, 50, 39, '#fff7e1');
+      oval(p, u, v, 19, 13, '#542610');
+      p.save();
+      p.translate(u, v);
+      p.strokeStyle = '#542610';
+      p.lineWidth = 6;
+      p.lineCap = 'round';
+      p.stroke(new Path2D('M0 7V16Q-6 35 -24 23M0 16Q7 35 24 23'));
+      p.restore();
+    }
+  }
+  function position(s) {
+    const [x, y] = R.lesson(s.pour).path[0],
+      [u, v] = s.pts[0];
+    const weight = s.tool === 2 ? 0.32 : 0.26;
+    return [(x + (u - x) * weight) * 300, (y + (v - y) * weight) * 300];
+  }
+  function leaf(p, strokes, cut) {
+    const swings = R.waves(strokes);
+    const n = Math.min(6, swings.length);
+    const cream = milk(p);
+    if (!n) {
+      const [x, y] = strokes[0].pts.at(-1);
+      oval(p, 300 * x, 300 * y, 24, 21, cream);
+      return;
+    }
+    for (let j = 0; j < n; j++) {
+      const [from, to] = swings[j];
+      const amp = clamp(Math.abs(to[0] - from[0]) * 0.68 + 0.65, 0.73, 1.14);
+      const growth = j === n - 1 ? clamp((Math.abs(to[0] - from[0]) - 0.09) / 0.23, 0.15, 1) : 1;
+      const sway = (from[0] + to[0]) * 29;
+      for (let k = 0; k < 2; k++) {
+        const a = (j + k / 2) / Math.max(n, 4);
+        const y = 171 - a * 314 + clamp((to[1] - (0.35 - a)) * 31, -18, 18);
+        const width = (192 - a * 129 + 24 * Math.sin(a * 4)) * amp * growth;
+        for (const side of [-1, 1]) {
+          p.save();
+          p.translate(sway * a, y + side * 2.5 * Math.sin(j));
+          p.scale((side * width) / 200, 1 - a * 0.54);
+          p.translate(0, -cut * 3);
+          p.fillStyle = '#f4cea4';
+          p.fill(new Path2D('M-6 -7 Q140 -39 202 -164 Q205 -40 -1 28Z'));
+          p.fillStyle = cream;
+          p.fill(new Path2D('M-6 -1 C60 -24 150 -48 200 -160 Q198 -49 -2 24Z'));
+          p.restore();
+        }
+      }
+    }
+    if (n >= 4) bloom(p, swings[n - 1][1][0] * 19, -168, 67, 57, cut, cut, true);
+  }
+  function guided(p, d, trace) {
+    const strokes = d.strokes.slice(0, trace.n);
+    if (trace.id === 3) return bear(p, strokes);
+    const last = strokes.at(-1);
+    const cut = last.tool === 1 ? R.fill(R.lesson(last.pour), last) : 0;
+    const split = Math.min(1, cut * 2.15);
+    const tip = Math.max(0, (cut - 0.42) / 0.58);
+    const pools = strokes.filter((s) => !s.tool);
+    p.save();
+    if (cut) {
+      const end = last.pts.at(-1);
+      p.transform(1, 0, clamp(end[0] * 0.32, -0.18, 0.18) * cut, 1, 0, 0);
+    }
+    if (trace.id === 2) leaf(p, pools, cut);
+    else {
+      const f = pools.map((s) => R.fill(R.lesson(s.pour), s));
+      pools.forEach((s, i) => {
+        const [x, y] = position(s);
+        const size = Math.sqrt(f[i]);
+        if (!trace.id) {
+          const xs = s.pts.map((pt) => pt[0]);
+          const wiggle = Math.min(1, Math.max(...xs) - Math.min(...xs));
+          bloom(p, x, y + 13, (191 + wiggle * 33) * size, 176 * size, split, tip, false);
+        } else {
+          const squeeze = (f[i + 1] || 0) * 22;
+          const w = (198 - i * 53) * size,
+            h = (111 - i * 14) * size;
+          bloom(p, x, y + squeeze, w, h, split, tip, true);
+          if (squeeze) bloom(p, x, y - 37, w * 0.89, h * 0.92, split, tip, true);
+        }
+      });
+    }
+    if (cut) {
+      const trail = last.pts.map(([x, y], i) => [x * 63, y * 300, (1 - i / last.pts.length) * 5 + 2]);
+      const stream = p.createLinearGradient(0, trace.id === 0 ? -90 : -185, 0, 207);
+      stream.addColorStop(0, '#fff6db00');
+      stream.addColorStop(0.48, '#fff6dbac');
+      stream.addColorStop(1, '#fff6dbf1');
+      fluid(p, trail, stream);
+    }
+    p.restore();
+  }
+  function guide(p, fx) {
+    const step = fx.step;
+    const [u, v] = step.path[0];
+    const amount = fx.amount || 0;
+    if (amount >= 1 && step.kind !== 'press') return;
+    p.save();
+    p.lineCap = p.lineJoin = 'round';
+    if (step.path.length > 1) {
+      const path = new Path2D();
+      const pts = step.path;
+      path.moveTo(u * 300, v * 300);
+      for (let i = 1; i < pts.length; i++) {
+        const [x, y] = pts[i],
+          [a, b] = pts[i - 1];
+        path.bezierCurveTo((a + x) * 150, b * 300, (a + x) * 150, y * 300, x * 300, y * 300);
+      }
+      const [x, y] = pts.at(-1);
+      for (const [c, w] of [
+        ['#fffaeae6', 12],
+        ['#28765e', 6],
+      ]) {
+        p.setLineDash([12, 16]);
+        p.strokeStyle = c;
+        p.lineWidth = w;
+        p.stroke(path);
+        p.setLineDash([]);
+        p.save();
+        p.translate(x * 300, y * 300);
+        p.rotate(step.kind === 'wave' ? -2.35 : 0);
+        p.stroke(new Path2D('M-18 -18L0 0L18 -18'));
+        p.restore();
+      }
+    }
+    if (!fx.cursor || step.kind === 'press') {
+      const x = u * 300,
+        y = v * 300;
+      const r = step.kind === 'dot' ? 23 : 32;
+      oval(p, x, y, r + 6, r + 6, '#69321052');
+      oval(p, x, y, r + 4, r + 4, '#fffaef');
+      oval(p, x, y, r, r, '#27795f');
+      oval(p, x, y, r * 0.33, r * 0.33, '#fffbea');
+      if (amount) {
+        p.strokeStyle = '#247957';
+        p.lineWidth = 10;
+        p.beginPath();
+        p.arc(x, y, 65, -Math.PI / 2, -Math.PI / 2 + tau * amount);
+        p.stroke();
+      }
+    }
+    p.restore();
+  }
+  return { stroke, guided, guide };
 })();
 
 // A cup-local coordinate system lets the album replay the pour and the stylus
@@ -15005,9 +15811,15 @@ const coffeeArt = (() => {
   }
   // During a stroke, composite only new segments. Undo, a new recipe or a
   // restored draft rebuilds the layer by replaying the compact stroke log.
-  let live;
-  function layer(d, size = 600) {
+  let live, wet;
+  function layer(d, size = 600, active = false) {
+    const trace = coffeeRecipe.track(d);
+    const wetStroke = d.strokes.at(-1);
+    const free = active && wetStroke?.flow && wetStroke.pour === undefined && wetStroke.tool !== 3;
+    const limit = d.strokes.length - (free ? 1 : 0);
     const key = [
+      trace.n,
+      trace.n ? d.strokes[trace.n - 1].pts.length : 0,
       d.ml,
       d.milk,
       d.roast,
@@ -15027,7 +15839,7 @@ const coffeeArt = (() => {
       cache.d !== d ||
       cache.key !== key ||
       cache.strokes !== d.strokes ||
-      cache.count > d.strokes.length ||
+      cache.count > limit ||
       (cache.count && cache.last !== d.strokes[cache.count - 1])
     ) {
       const c = cache?.c || surface(size);
@@ -15036,17 +15848,31 @@ const coffeeArt = (() => {
       p.clearRect(-300, -300, 600, 600);
       base(p, d, d.ml);
       pattern(p, d);
-      if (d.pull === 1) settle(p, z, d);
+      if (trace.n) coffeePour.guided(p, d, trace);
+      if (d.pull === 1 || trace.done) settle(p, z, trace.done ? { ...d, pattern: trace.id } : d);
       cache = { c, p, d, key, strokes: d.strokes, count: 0 };
       if (size === 600) live = cache;
     }
-    for (let i = Math.max(0, cache.count - 1); i < d.strokes.length; i++) {
+    for (let i = Math.max(trace.n, cache.count - 1); i < limit; i++) {
       const s = d.strokes[i];
-      for (let j = cache.last === s ? cache.n : 0; j < s.pts.length; j++)
-        mark(cache.p, s.tool, s.pts[j - 1], s.pts[j], z);
+      if (s.flow && s.tool !== 3) {
+        if (cache.last !== s) coffeePour.stroke(cache.p, s);
+      } else {
+        for (let j = cache.last === s ? cache.n : 0; j < s.pts.length; j++)
+          mark(cache.p, s.tool, s.pts[j - 1], s.pts[j], z);
+      }
       cache.n = s.pts.length;
       cache.last = s;
       cache.count = i + 1;
+    }
+    if (free) {
+      wet ??= surface(600);
+      const p = wet.getContext('2d');
+      p.setTransform(1, 0, 0, 1, 0, 0);
+      p.drawImage(cache.c, 0, 0);
+      p.translate(300, 300);
+      coffeePour.stroke(p, wetStroke);
+      return wet;
     }
     return cache.c;
   }
@@ -15070,13 +15896,16 @@ const coffeeArt = (() => {
     circle(p, 24, 42, 398, radial(p, 400, [0, '#32180bb5'], [0.8, '#32180b83'], [1, '#32180b00']));
     if (grind) {
       p.save();
-      p.rotate(reduced ? 0 : d.grind * tau);
+      p.rotate(reduced ? 0 : fx.angle || 0);
       p.drawImage(art.coffeeGrinder, -355, -355, 710, 710);
       if (d.grind) {
-        p.globalAlpha = d.grind;
-        circle(p, 0, 0, 304);
-        p.clip();
-        // Ground coffee from the filter, accumulating as the burr turns.
+        // Grounds spread from the burr, leaving the metal centre visible.
+        const radius = 98 + 209 * Math.sqrt(d.grind);
+        p.beginPath();
+        p.arc(0, 0, radius, 0, tau);
+        p.arc(0, 0, 102, 0, tau, true);
+        p.clip('evenodd');
+        p.globalAlpha = Math.min(1, 0.4 + d.grind);
         p.drawImage(art.coffeeFilter, -385, -438, 1750, 875);
       }
       p.restore();
@@ -15100,13 +15929,25 @@ const coffeeArt = (() => {
       p.drawImage(art.coffeePress, -r, -r, 2 * r, 2 * r);
     }
     const f = grind ? d.grind : d.tamp;
-    if (f > 0) {
-      p.beginPath();
-      p.arc(0, 0, 362, -Math.PI / 2, tau * f - Math.PI / 2);
-      p.strokeStyle = '#fff5c4';
-      p.lineWidth = 12;
+    if (grind || f > 0) {
       p.lineCap = 'round';
-      p.stroke();
+      const count = grind ? 4 : 1;
+      for (let i = 0; i < count; i++) {
+        const a = (tau * i) / count - Math.PI / 2 + 0.05;
+        const length = tau / count - 0.1;
+        const amount = clamp(f * count - i, 0, 1);
+        for (const [fraction, color, width] of [
+          [1, '#64321077', 19],
+          [amount, '#fff5c4', 13],
+        ]) {
+          if (!fraction) continue;
+          p.beginPath();
+          p.arc(0, 0, 365, a, a + length * fraction);
+          p.strokeStyle = color;
+          p.lineWidth = width;
+          p.stroke();
+        }
+      }
     }
     p.restore();
   }
@@ -15148,19 +15989,16 @@ const coffeeArt = (() => {
       p.rotate(-2.57);
       p.drawImage(art.syrup0, -59, -9, 118, 360);
     } else {
-      const h = tool === 1 ? 88 : 37;
-      line(p, 'M0 0 Q0 -26 34 -' + h, '#9b693e84', tool === 1 ? 10 : 24);
-      line(p, 'M0 0 Q0 -26 34 -' + h, cream, tool === 1 ? 8 : 22);
-      p.translate(31, -h);
-      p.rotate(-0.54);
-      p.drawImage(art.latteJug, -5, -118, 342, 243);
+      const f = tool === 1 ? 0 : clamp((fx.cursor.r || 0.1) * 4.4, 0, 1);
+      const h = 102 - f * 42;
+      const flow = 'M0 0 C0 -33 18 -' + (h - 14) + ' 46 -' + h;
+      line(p, flow, '#9b693e76', 10 + f * 15);
+      line(p, flow, cream, 7 + f * 15);
+      line(p, flow, '#fffefa99', 2 + f * 5);
+      p.translate(43, -h);
+      p.rotate(-0.54 - f * 0.09);
+      p.drawImage(art.latteJug, -5, -94, 269, 191);
     }
-    p.restore();
-  }
-  function guide(p, d) {
-    p.save();
-    p.globalAlpha = 0.23;
-    pattern(p, { ...d, bloom: 1, pull: 1 });
     p.restore();
   }
   function draw(p, k, d, v, fx = {}) {
@@ -15240,7 +16078,7 @@ const coffeeArt = (() => {
       circle(p, 0, 0, 300);
       p.clip();
       if (d.stage >= 2) {
-        const painting = layer(d, fx.size);
+        const painting = layer(d, fx.size, !!fx.cursor);
         p.drawImage(painting, -300, -300, 600, 600);
         if (sip > 0) {
           p.save();
@@ -15275,7 +16113,13 @@ const coffeeArt = (() => {
     p.restore();
     const shadow = gradient(p, -172, -244, 180, 270, '#46100040', '#4c1f0600', '#fef1ce1a');
     circle(p, 0, 0, 303, shadow);
-    if (fx.guide) guide(p, d);
+    if (fx.reference) {
+      p.save();
+      p.globalAlpha = 0.24;
+      pattern(p, { ...d, bloom: 1, pull: 1 });
+      p.restore();
+    }
+    if (fx.step) coffeePour.guide(p, fx);
     p.restore();
     if (preparing) extract(p, fx);
     if (fx.cursor) spout(p, fx);
@@ -15338,14 +16182,23 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
   let d,
     job = null,
     pen = 0,
+    guided = true,
     reference = false,
+    preview = null,
     sips = 0,
     sipAt = 0,
-    history = [];
+    history = [],
+    rotation = 0;
   const busy = () => !!job;
+  const cue = () => guided && d.stage === 2 && R.track(d).next;
+  function nextTool() {
+    const step = cue();
+    if (step) pen = step.tool;
+    else if (guided && d.stage === 2 && R.track(d).done) pen = 1;
+  }
   const order = () => m.orders[d.order];
   coach.register('coffee', () => {
-    if (!d || d.stage === 3 || job?.type === 'fill') return;
+    if (!d || preview || job?.type === 'fill' || job?.type === 'ink' || d.stage === 3) return;
     const key = [
       d.stage,
       d.order,
@@ -15366,7 +16219,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     if (d.stage === 0) {
       if (phase() === 'grind')
         return motion(
-          '沿着豆仓边缘转一圈多，磨到 100%',
+          '沿豆仓绕 4 圈，松手歇一歇也能接着磨',
           Array.from({ length: 18 }, (_, i) => [Math.cos(i * 0.49) * 0.79, Math.sin(i * 0.49) * 0.79]),
         );
       return motion(phase() === 'press' ? '按住压粉器中心，等它压紧' : '按住杯子接咖啡，超过 18 ml 再松开', [
@@ -15379,6 +16232,8 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
         return { key, target: '#coffee-volume', text: '左右拖动调到 ' + milkTarget() + ' ml' };
       return action('next', '调好奶量后，点这里手绘拉花');
     }
+    const step = cue();
+    if (step) return motion(step.text + '，也可以点「看示范」', step.path);
     const progress = R.technique(d);
     if ((d.pattern === 4 || progress === 3) && R.drawn(d))
       return { ...action('next', '画好就能品尝，也可以继续画'), delay: 18000 };
@@ -15436,11 +16291,15 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
   function stage() {
     sips = sipAt = 0;
     pen = d.strokes.at(-1)?.tool ?? 0;
+    preview = null;
     reference = false;
+    guided = true;
     d.grind ??= d.stage ? 1 : 0;
+    rotation = d.grind * tau * 4;
     d.tamp ??= d.stage ? 1 : 0;
     d.shot ??= d.stage ? 30 : 0;
     if (d.stage === 2 && !d.bloom && !d.strokes.length && order()) d.pattern = order().pattern;
+    nextTool();
   }
   function snapshot() {
     const { pattern, bloom, pull, bend, sway, offset, strokes } = d;
@@ -15450,6 +16309,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     if (history.length > 64) history.shift();
   }
   function undo() {
+    reference = false;
     if (history.length) {
       const { pen: previous, ...design } = history.pop();
       pen = previous;
@@ -15459,21 +16319,32 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
       d.pull = d.bend = 0;
       pen = 0;
     } else clearDesign(d.pattern);
+    nextTool();
     change('undo');
   }
   function clearDesign(id) {
     Object.assign(d, R.blank(id));
     pen = 0;
+    preview = null;
     reference = false;
+    guided = true;
   }
   function switchPattern(id) {
+    reference = false;
+    preview = null;
     if (d.pattern === id) {
-      reference = id !== 4 && !reference;
+      if (id !== 4) {
+        guided = true;
+        nextTool();
+      }
       return change();
     }
     if (d.bloom) return toast('撤回旧版花型或重画后再切换');
     d.pattern = id;
-    reference = id !== 4;
+    guided = id !== 4;
+    pen = 0;
+    nextTool();
+    if (guided && d.strokes.length && !cue() && !R.track(d).done) toast('已保留画面，点「重画」跟着新花样做');
     change('plate');
   }
   function ingredients(key, items, selected, want) {
@@ -15483,7 +16354,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
       3,
       selected,
       (id) => {
-        if (key === 'roast' && id !== d.roast) d.grind = d.tamp = d.shot = 0;
+        if (key === 'roast' && id !== d.roast) rotation = d.grind = d.tamp = d.shot = 0;
         d[key] = id;
         change(key === 'roast' ? 'rice' : key === 'milk' ? 'plate' : 'drip');
       },
@@ -15495,7 +16366,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
   function brewHint() {
     tip.textContent =
       phase() === 'grind'
-        ? '沿豆仓转圈磨豆 · ' + percent(d.grind)
+        ? '绕豆仓磨 4 圈 · ' + Math.floor(d.grind * 100) + '%'
         : phase() === 'press'
           ? '按住粉碗中心压实 · ' + percent(d.tamp)
           : job?.type === 'brew'
@@ -15508,7 +16379,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     ingredients('flavor', m.flavors, d.flavor, want);
     const b = actionButton(
       'next',
-      phase() === 'grind' ? '按住磨豆' : phase() === 'press' ? '按住压粉' : '按住萃取',
+      phase() === 'grind' ? '按住快速磨豆' : phase() === 'press' ? '按住压粉' : '按住萃取',
       () => {},
       true,
     );
@@ -15630,6 +16501,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     begin('milk', { pt, from: d.ml }, e);
   }
   function toolHint() {
+    if (cue()) return cue().label;
     const progress = R.technique(d);
     if (progress === 3 && d.pattern !== 4) return '花纹完成，继续点缀或品尝吧';
     if (pen === 3) return '从泡沫上方划过中心，拉出尖尾';
@@ -15640,6 +16512,54 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
       return ['按住堆圆脸，松手停', '在上方两侧各点一只耳朵', '换巧克力，点两只眼睛'][progress];
     if (progress === 2) return '换拉花针，穿过中心向下划';
     return ['在中央按住，左右轻摆出两瓣', '由下往上，分三次推入奶泡', '左右摆动，同时向上移'][d.pattern];
+  }
+  // A demonstration runs on a throwaway cup and never enters the undo log.
+  function demo() {
+    if (preview) {
+      preview = null;
+      return change();
+    }
+    preview = { start: performance.now(), pattern: d.pattern };
+    change('plate');
+  }
+  function example(time, fx) {
+    const list = R.lessons[preview.pattern];
+    const sample = { ...d, ...R.blank(preview.pattern) };
+    let elapsed = Math.max(0, time - preview.start);
+    for (const step of list) {
+      const t = clamp((elapsed - 420) / step.ms, 0, 1);
+      fx.step = step;
+      fx.amount = t;
+      if (t > 0) {
+        const path = step.path,
+          pts = [];
+        const count = t * (path.length - 1);
+        for (let i = 0; i < count; i++) pts.push([...path[i], 0.08]);
+        const a = path[Math.floor(count)],
+          b = path[Math.ceil(count)];
+        const mix = count % 1;
+        const [x, y] = a.map((z, i) => z + (b[i] - z) * mix);
+        pts.push([x, y, step.kind === 'press' ? 0.32 * Math.sqrt(t) : 0.04]);
+        sample.strokes.push({ tool: step.tool, pour: step.code, pts });
+        if (t < 1 && !reduced) fx.cursor = { x, y, tool: step.tool, r: pts.at(-1)[2] };
+      }
+      if (elapsed < step.ms + 850) {
+        if (t === 1) fx.step = null;
+        const label = '示范 ' + step.label;
+        if (tip.textContent !== label) tip.textContent = label;
+        request();
+        return sample;
+      }
+      elapsed -= step.ms + 850;
+    }
+    if (elapsed < 1100) {
+      if (tip.textContent !== '示范结束 · 轮到你啦') tip.textContent = '示范结束 · 轮到你啦';
+      request();
+      return sample;
+    }
+    preview = null;
+    change('tap');
+    return d;
   }
   function design(want) {
     tip.textContent = toolHint();
@@ -15655,7 +16575,8 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     const tools = row('dessert-row coffee-tools');
     for (const [i, name] of ['奶泡', '细奶流', '巧克力', '拉花针'].entries()) {
       const b = button(tools, 'tool-' + i, name, () => {
-        reference = false;
+        const step = R.track(d).next;
+        if (step) guided = step.tool === i;
         pen = i;
         change();
       });
@@ -15669,14 +16590,24 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
       clearDesign(d.pattern);
       change('undo');
     }).disabled = !d.strokes.length && !d.bloom;
-    if (d.pattern !== 4)
-      button(controls, 'guide', reference ? '隐藏参考' : '看参考', () => {
-        reference = !reference;
+    if (d.pattern !== 4) {
+      const canGuide = !!R.track(d).next;
+      const label = canGuide ? (cue() ? '关引导' : '开引导') : reference ? '藏参考' : '看参考';
+      const b = button(controls, 'guide', label, () => {
+        if (canGuide) guided = !guided;
+        else reference = !reference;
+        nextTool();
         change();
-      }).setAttribute('aria-pressed', reference);
-    button(controls, 'dot', pen === 3 ? '拉一划' : '点一笔', assist);
+      });
+      b.setAttribute('aria-pressed', canGuide ? !!cue() : reference);
+      button(controls, 'dot', preview ? '停示范' : '看示范', demo).setAttribute('aria-pressed', !!preview);
+    } else button(controls, 'dot', pen === 3 ? '拉一划' : '点一笔', assist);
     actionButton('back', '上一步', () => go(1));
     actionButton('next', '做好了', () => go(3), true).disabled = !R.drawn(d);
+    if (preview) {
+      for (const el of shop.querySelectorAll('#dessert-options button, #dessert-actions button'))
+        if (el.id !== 'dessert-dot') el.disabled = true;
+    }
   }
   function panel(want) {
     [brew, pour, design][d.stage](want);
@@ -15694,7 +16625,6 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
   }
   function assist() {
     if (!room()) return;
-    reference = false;
     const n = d.strokes.length,
       angle = n * 2.4;
     const r = n ? Math.min(0.7, 0.21 * Math.sqrt(n)) : 0;
@@ -15707,40 +16637,67 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
         : [[round(r * Math.cos(angle)), round(r * Math.sin(angle)), [0.16, 0.035, 0.045][pen]]];
     if (R.ink(d) + pts.length > 2400) return toast('请先撤回一笔');
     snapshot();
-    d.strokes.push({ tool: pen, pts });
+    d.strokes.push({ tool: pen, pts, flow: 1 });
     change('drip');
   }
   function startInk(e, pt) {
+    if (preview) {
+      preview = null;
+      return change();
+    }
     if (!room()) return;
-    snapshot();
     reference = false;
-    const stroke = { tool: pen, pts: [] };
-    begin('ink', { pt, stroke, mirror: pt[0] > 0.42, available: 2400 - R.ink(d) }, e);
+    const step = cue();
+    if (step) {
+      const [x, y] = step.path[0];
+      const distance = Math.hypot(pt[0] - x, pt[1] - y);
+      if (distance > (step.kind === 'wave' ? 0.6 : step.kind === 'dot' ? 0.32 : 0.49))
+        return toast(step.kind === 'cut' ? '从上面的绿点开始，往下划' : '从绿点附近开始，跟着提示做');
+    }
+    snapshot();
+    const stroke = { tool: pen, pts: [], flow: 1 };
+    if (step) stroke.pour = step.code;
+    begin('ink', { pt, step, stroke, mirror: pt[0] > 0.42, available: 2400 - R.ink(d) }, e);
     d.strokes.push(stroke);
     paint(pt, job.start);
     tone(pen === 3 ? 'tap' : 'drip', 0.62);
   }
-  function paint(pt, t) {
-    const pts = job.stroke.pts,
+  function paint(pt, t, end = false) {
+    const j = job,
+      pts = j.stroke.pts,
       prev = pts.at(-1);
-    if (pts.length >= Math.min(360, job.available)) return;
-    const dist = prev ? Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) : 1;
-    const dt = Math.max(t - job.last, 5);
-    if (prev && dist < 0.009) {
-      if (pen !== 0 || dt < 38 || prev[2] >= 0.36) return;
-      pts.push([...pt, round(Math.min(0.36, prev[2] + Math.min(70, dt) * 0.00039))]);
+    if (pts.length >= Math.min(360, j.available)) return;
+    j.pt = pt;
+    const dt = Math.max(1, t - j.last);
+    const dist = prev ? Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) : 0;
+    let r;
+    if (j.step?.kind === 'press') {
+      // Radius follows the square root of volume. A tremor won't empty the pool.
+      const amount = clamp((t - j.start) / j.step.ms, 0.025, 1.18);
+      r = 0.32 * Math.sqrt(amount);
+      if (prev && Math.abs(prev[2] - r) < 0.004 && dist < 0.019 && !end) return;
+    } else if (j.step?.kind === 'dot') {
+      if (prev) return;
+      r = 0.045;
+    } else if (prev && dist < 0.011) {
+      if (pen !== 0 || dt < 38 || prev[2] >= 0.36 || j.step) return;
+      r = Math.sqrt(prev[2] ** 2 + Math.min(dt, 80) * 0.00014);
+      pt = prev.slice(0, 2);
     } else {
-      const thick = prev ? clamp(0.165 - (dist * 33) / dt, 0.024, 0.157) : 0.076;
-      const width =
-        pen === 0
-          ? prev
-            ? prev[2] * 0.67 + thick * 0.33
-            : thick
-          : [0, clamp(thick * 0.2, 0.01, 0.029), clamp(thick * 0.32, 0.021, 0.044), 0.1][pen];
-      pts.push([...pt, round(width)]);
+      // Filter in time, not once per event. Small motions are steadied more
+      // than quick sweeps and the last sample always reaches the finger.
+      if (prev) {
+        const follow = end ? 1 : clamp(1 - Math.exp(-dt / 21) + dist * 1.25, 0.32, 1);
+        const speed = Math.min(6, (dist * follow * 1000) / Math.max(6, dt));
+        j.speed = (j.speed ?? 1) + (speed - (j.speed ?? 1)) * (1 - Math.exp(-dt / 68));
+        pt = pt.map((v, i) => prev[i] + (v - prev[i]) * follow);
+      }
+      const flow = 1 / (1 + (j.speed ?? 1.35) ** 1.55 * 0.39);
+      const target = [0.042 + 0.127 * flow, 0.011 + 0.019 * flow, 0.02 + 0.028 * flow, 0.1][pen];
+      r = prev ? prev[2] + (target - prev[2]) * (1 - Math.exp(-dt / 64)) : target;
     }
-    job.pt = pt;
-    job.last = t;
+    pts.push([round(pt[0]), round(pt[1]), round(Math.min(0.36, r))]);
+    j.last = t;
     request();
   }
   function down(e, raw) {
@@ -15755,13 +16712,19 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     const j = job;
     if (!j || j.pointer !== e.pointerId) return;
     const pt = clampPoint(raw);
-    if (j.type === 'ink') return paint(pt, performance.now());
+    if (j.type === 'ink') return paint(pt, performance.now(), e.type === 'pointerup');
     if (j.type === 'grind') {
       const angle = Math.atan2(raw[1], raw[0]);
       const delta = angle - j.angle;
-      const step = Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta)));
+      const turn = Math.atan2(Math.sin(delta), Math.cos(delta));
+      const step = Math.abs(turn);
       if (Math.hypot(...raw) > 0.23 && Math.hypot(...raw) < 1.41 && Math.hypot(...j.pt) > 0.2 && step < 1.5) {
-        d.grind = round(Math.min(1, d.grind + step / (tau * 1.24)));
+        rotation += turn;
+        const before = d.grind;
+        d.grind = Math.min(1, d.grind + step / (tau * 4));
+        if (d.grind > 0.9998) d.grind = 1;
+        if (Math.floor(before * 4) !== Math.floor(d.grind * 4)) tone('pat', 0.72);
+        else if (Math.floor(before * 28) !== Math.floor(d.grind * 28)) tone('rice', 0.54);
         if (d.grind >= 1) {
           stop();
           return;
@@ -15775,6 +16738,14 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
   }
   function up(e) {
     if (!job || job.pointer !== e.pointerId) return;
+    if (e.type !== 'pointerup' && job.step) {
+      d.strokes.pop();
+      history.pop();
+      job = null;
+      delete shop.dataset.busy;
+      change('undo');
+      return;
+    }
     if (e.type === 'pointerup') {
       if (job.type === 'milk') d.ml = Math.min(180, Math.max(job.from + 5, d.ml));
       if (job.type === 'brew' && d.shot >= 18) return finishShot();
@@ -15789,6 +16760,10 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     go(1);
   }
   function stop() {
+    if (preview) {
+      preview = null;
+      change();
+    }
     if (!job) return;
     const j = job;
     job = null;
@@ -15798,9 +16773,24 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
       d.shot = 0;
       toast('按住接到至少 18 ml，再松开');
     }
-    if (j.type === 'ink' && j.stroke.tool === 3 && j.stroke.pts.length < 2) {
-      d.strokes.pop();
-      history.pop();
+    if (j.type === 'ink') {
+      const s = j.stroke;
+      if (j.step?.kind === 'press' && R.fill(j.step, s) < 0.3) {
+        // Taps give a modest dollop instead of forcing a precise hold.
+        s.pts.at(-1)[2] = 0.2;
+        d.strokes = d.strokes.slice();
+      }
+      const shortCut = j.step?.kind === 'cut' && R.fill(j.step, s) < 0.78;
+      const still = j.step?.kind === 'wave' && !R.waves([s]).length;
+      if (shortCut || still || (s.tool === 3 && s.pts.length < 2)) {
+        d.strokes.pop();
+        history.pop();
+        if (shortCut) toast('从绿点往下划到箭头，再松手');
+        if (still) toast('按住后左右摆一摆');
+      } else if (j.step) {
+        nextTool();
+        if (R.track(d).done) return change('spark');
+      }
     }
     change(j.type === 'press' ? 'pat' : 'put');
   }
@@ -15810,14 +16800,10 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     if (j.type === 'grind') {
       if (j.button) d.grind = round(Math.min(1, j.from + elapsed / 1680));
       if (d.grind >= 1) return stop();
-      if (!j.button && j.from === d.grind) return;
-      if (j.button) gameAudio.loop('shake', 0.75);
-      else if (!j.riceAt || t - j.riceAt > 175) {
-        j.riceAt = t;
-        tone('rice', 0.6);
-      }
-      brewHint();
       if (!j.button) return;
+      rotation = d.grind * tau * 4;
+      gameAudio.loop('shake', 0.75);
+      brewHint();
     } else if (j.type === 'press') {
       d.tamp = round(Math.min(1, j.from + elapsed / 630));
       brewHint();
@@ -15844,24 +16830,39 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
       milkGauge();
       gameAudio.loop('pour', 1.02);
     } else if (j.type === 'ink') {
-      if (pen === 0) paint(j.pt, t);
+      if (pen === 0 && j.step?.kind !== 'wave') paint(j.pt, t);
       fx.mirror = j.mirror;
-      fx.cursor = { x: j.pt[0], y: j.pt[1], tool: pen };
-      if (pen !== 0 || j.stroke.pts.at(-1)[2] >= 0.36 || j.stroke.pts.length >= Math.min(j.available, 360))
+      const [x, y, r] = j.stroke.pts.at(-1);
+      fx.cursor = { x, y, tool: pen, r };
+      if (j.step) {
+        fx.step = j.step;
+        fx.amount =
+          j.step.kind === 'wave' ? Math.min(1, R.waves(d.strokes).length / 4) : R.fill(j.step, j.stroke);
+        const text = fx.amount >= 1 ? '可以松手啦' : j.step.label;
+        if (tip.textContent !== text) tip.textContent = text;
+      }
+      if (
+        pen !== 0 ||
+        (j.step && elapsed >= j.step.ms * 1.18) ||
+        r >= 0.36 ||
+        j.step?.kind === 'wave' ||
+        j.stroke.pts.length >= Math.min(j.available, 360)
+      )
         return;
     }
     request();
   }
   function draw(ctx, view, time) {
-    const fx = { time, guide: !job && d.stage === 2 && reference, sip: sips };
+    const fx = { time, sip: sips, reference: d.stage === 2 && reference && !preview };
     if (job) tick(time, fx);
+    else if (!preview && d.stage === 2) fx.step = cue();
     if (d.stage === 0) fx.prep = phase();
-    if (job?.type === 'grind') fx.angle = job.button ? d.grind * tau : job.angle;
+    fx.angle = rotation;
     if (sipAt && !reduced && time - sipAt < 350) {
       fx.sip = sips - 1 + clamp((time - sipAt) / 350, 0, 1);
       request();
     }
-    coffeeArt.draw(ctx, 'coffee', d, view, fx);
+    coffeeArt.draw(ctx, 'coffee', preview ? example(time, fx) : d, view, fx);
   }
   function sip() {
     sips = (sips + 1) % 5;
@@ -15885,18 +16886,18 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     [
       'rice',
       '研磨与萃取',
-      '选豆子和风味。在豆仓绕圈磨豆，按住粉碗压实。再按住杯子接 18 到 45 ml 浓缩，松手停，量越大颜色越深。',
+      '选豆子和风味。绕豆仓磨 4 圈，可以松手再接着磨，也能按住按钮快速磨豆。按住粉碗压实。再按住杯子接 18 到 45 ml 浓缩，松手停，量越大颜色越深。',
     ],
     ['sauce', '调奶量', '选好奶，按住杯面倒入，松开就停。可用加减键或滑杆微调，也能一键加到标记处。'],
     [
       'flower',
       '拉一朵花',
-      '上排花样只作参考。按住堆奶泡，慢慢摆出两瓣，再用拉花针从泡沫上方划到底。郁金香分三次注奶，树叶要左右多摆几次。',
+      '选个花样，按住绿点等圈满，松手后跟着下一步做。奶壶会自动换成细奶流或巧克力。点「看示范」能看完整手势，不会改动你的作品。',
     ],
     [
       'heart',
       '自由画',
-      '按住堆出奶泡，滑动画细线，用巧克力点缀。换拉花针划过奶泡，拉出纹路。小熊需要圆脸、两只耳朵和巧克力眼睛。',
+      '选「自由画」或关引导，按住堆出奶泡，慢移变粗，快划变细。换拉花针划过奶泡，拉出纹路。小熊需要圆脸、两只耳朵和巧克力眼睛。',
     ],
     [
       'star',
@@ -16087,6 +17088,7 @@ const dessert = (() => {
       if (d.stage === 3) begin(id);
       else {
         d.order = id;
+        if (coffee && id >= 0 && d.stage === 2 && !d.strokes.length && !d.bloom) bar.stage();
         save();
         render();
       }
@@ -16282,20 +17284,52 @@ const dessert = (() => {
       want ? [want.layers[n]] : [],
     );
     actionButton('undo', '撤回', undo).disabled = !n && !fx.amount;
-    if (!cake && n < 3)
-      actionButton('scoop', fx.amount >= 0.48 ? '放上去' : '挖一勺', () => {
-        if (fx.amount >= 0.48) land(0);
-        else {
-          fx.amount = Math.min(1.3, fx.amount + 0.52);
-          fx.pick = { x: 0, y: 0, amount: fx.amount };
-          change('rice');
+    if (!cake && n < 3) {
+      const ready = fx.amount >= 0.4;
+      const scoop = actionButton('scoop', ready ? '放上去' : '按住挖球', () => {});
+      // A touch click can be retargeted after pointerup replaces the panel.
+      // Place only on a fresh click that began on this particular button.
+      let armed = false;
+      scoop.onpointerdown = (e) => {
+        if (ready) {
+          armed = e.isPrimary && e.button === 0 && !gesture;
+          return;
         }
-      });
+        if (!startGesture(e, { type: 'spoon', at: performance.now(), start: fx.amount })) return;
+        request();
+      };
+      scoop.onpointerup =
+        scoop.onpointercancel =
+        scoop.onlostpointercapture =
+          (e) => {
+            if (gesture?.pointer === e.pointerId) stopGesture(e);
+          };
+      scoop.onclick = (e) => {
+        if (gesture) return;
+        if (ready) {
+          if (armed || !e.detail) land(0);
+          return;
+        }
+        if (e.detail) return;
+        fx.amount = 0.92;
+        fx.pick = { x: 0, y: 0, amount: fx.amount };
+        change('rice');
+      };
+    }
     actionButton('next', cake ? '去抹奶油' : '去淋酱', () => go(1), true).disabled = !n;
   }
   function scoopTip() {
     if (d.layers.length === 3) return '三球装满啦，去淋酱吧';
-    if (fx.amount >= 0.48) return '拖到上方容器，松手放球';
+    if (fx.amount >= 0.4) {
+      const label = fx.amount < 0.98 ? '小球' : fx.amount < 1.58 ? '中球' : '大球';
+      return (
+        label +
+        ' ' +
+        Math.round((fx.amount / 2.1) * 100) +
+        '% · ' +
+        (fx.amount < 1.58 ? '再刮或往上放' : '往上拖，松手放球')
+      );
+    }
     if (fx.amount) return '沿冰淇淋横着刮，再多挖一点';
     return m.layers[fx.flavor][0] + ' · 在下方冰盒里横着刮';
   }
@@ -16314,7 +17348,7 @@ const dessert = (() => {
     if (!view.basin) return;
     const pos = basinPoint(e);
     const inside = Math.abs(pos.x) < 1.04 && Math.abs(pos.y) < 1;
-    if (!inside && !(pos.top && fx.amount >= 0.48)) return;
+    if (!inside && !(pos.top && fx.amount >= 0.4)) return;
     const path = [];
     if (!startGesture(e, { type: 'dig', path, prev: null, mirror: pos.x > 0.3 })) return;
     fx.grooves.push(path);
@@ -16331,18 +17365,19 @@ const dessert = (() => {
         const dist = Math.hypot(x - g.prev.x, (y - g.prev.y) * 0.57);
         if (dist < 0.018) return;
         const before = fx.amount;
-        fx.amount = Math.min(1.3, fx.amount + dist * 0.86);
-        if (before < 0.48 && fx.amount >= 0.48) tone('rice');
+        fx.amount = Math.min(2.1, fx.amount + dist * 0.87);
+        if (before < 2.1 && fx.amount === 2.1) tone('pat');
+        if (before < 0.4 && fx.amount >= 0.4) tone('rice');
       }
       if (g.path.length < 130) g.path.push([x, y]);
       g.prev = pos;
     } else g.prev = null;
     fx.pick = { ...pos, amount: fx.amount, mirror: g.mirror };
-    tip.textContent = pos.top && fx.amount >= 0.48 ? '松开，放上冰淇淋！' : scoopTip();
+    tip.textContent = pos.top && fx.amount >= 0.4 ? '松开，放上冰淇淋！' : scoopTip();
     request();
   }
   function land(x) {
-    const size = +(0.81 + 0.27 * Math.min(1, fx.amount / 1.3)).toFixed(3);
+    const size = +(0.64 + (0.55 * (fx.amount - 0.4)) / 1.7).toFixed(3);
     addLayer(fx.flavor, [+clamp(x * 0.32, -0.21, 0.21).toFixed(3), size]);
   }
   function drizzle() {
@@ -16354,11 +17389,16 @@ const dessert = (() => {
       const t = i / (n * 12);
       points.push([+(Math.cos(t * n * Math.PI) * 0.74 * dir).toFixed(3), +(0.1 + 0.76 * t).toFixed(3)]);
     }
-    d.paint.push({ id: d.sauce, points });
+    const g = { id: d.sauce, points, size: fx.size };
+    d.paint.push(g);
+    if (!reduced) {
+      const start = performance.now();
+      points.forEach((_, i) => iceSyrup.add(g, start - (points.length - i) * 6));
+    }
     change('sauce');
   }
   function icingPanel(want) {
-    tip.textContent = cake ? '在蛋糕上滑动抹奶油' : '选好甜酱，在冰球上画一画';
+    tip.textContent = cake ? '在蛋糕上滑动抹奶油' : '按住挤酱，慢淋厚、快划细';
     choices(
       'glaze',
       m.sauces,
@@ -16455,6 +17495,7 @@ const dessert = (() => {
     for (const [i, text] of names.entries()) {
       button(tabs, 'tab-' + i, text, () => {
         fx.tab = i;
+        fx.erase = false;
         tool = i === 1 ? (cake ? 8 : 6) : 0;
         change();
       }).setAttribute('aria-pressed', fx.tab === i);
@@ -16470,7 +17511,9 @@ const dessert = (() => {
       tip.textContent = fx.erase
         ? '点装饰移除，撤回可以恢复'
         : cake
-          ? '点选再摆放，拖动可以挪位置'
+          ? piping()
+            ? '按住挤大朵，滑动连续裱花'
+            : '点选再摆放，拖动可以挪位置'
           : '点选摆放，拖动小料可以挪位置';
       choices(
         'decoration',
@@ -16621,8 +17664,11 @@ const dessert = (() => {
     else if (id && id !== canvas.id) $(id)?.focus({ preventScroll: true });
     request();
   }
+  function piping() {
+    return cake && d.stage === 2 && fx.tab === 0 && tool < 3;
+  }
   function updateView() {
-    view = A.view(kind, d, canvas.width, canvas.height, cake && d.stage === 2 && fx.tab === 2);
+    view = A.view(kind, d, canvas.width, canvas.height, cake && d.stage === 2 && (fx.tab === 2 || piping()));
   }
   function resize() {
     if (shop.hidden) return;
@@ -16647,12 +17693,24 @@ const dessert = (() => {
       bar.draw(ctx, view, time);
       return;
     }
-    if (!cake && gesture?.type === 'paint' && gesture.hit) {
-      const amount = clamp((time - gesture.restAt - 75) / 700, 0, 1);
-      gesture.group.pool = +amount.toFixed(2);
-      if (amount < 1) request();
+    if (gesture?.type === 'spoon') {
+      const g = gesture;
+      fx.amount = Math.min(2.1, g.start + 0.42 + Math.max(0, time - g.at) / 610);
+      fx.pick = { x: fx.amount * 0.58 - 0.63, y: 0, amount: fx.amount };
+      tip.textContent = scoopTip();
+      if (fx.amount < 2.1) request();
     }
-    const effects = { ...fx, time: reduced ? 0 : time, point: gesture?.cursor };
+    if (!cake && gesture?.type === 'paint' && gesture.hit) {
+      iceSyrup.pool(gesture.group, time);
+      if (gesture.group.pool < 1) request();
+    }
+    if (gesture?.type === 'stamp' && gesture.group.doses && gesture.group.points.length) {
+      const g = gesture;
+      const growing = pump(g, time);
+      if (growing) request();
+    }
+    if (!cake && !reduced && d.paint.some((g) => iceSyrup.wet(g, time))) request();
+    const effects = { ...fx, time: reduced ? undefined : time, point: gesture?.cursor };
     if (!reduced && fx.fall && d.stage === 0) {
       const t = clamp((time - fx.fall) / 420, 0, 1);
       if (t < 1) {
@@ -16668,6 +17726,10 @@ const dessert = (() => {
         effects.cut = fx.cut ? 1 - (1 - t) ** 3 : (1 - t) ** 3;
         request();
       }
+    }
+    if (fx.finish) {
+      if (time - fx.finish.time < 210) request();
+      else delete fx.finish;
     }
     if (fx.lit && !reduced && !popup.open) request();
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -16687,9 +17749,8 @@ const dessert = (() => {
   }
   function iceDistance(x, y) {
     let best = { r: Infinity };
-    d.layers.forEach((_, i) => {
-      const [u, s] = d.scoops?.[i] || [0, 1],
-        v = ((d.layers.length - i - 1) * 148 + 120 + (1 - s) * 52) / view.height;
+    view.balls.forEach(({ bias: u, size: s, y: cy }) => {
+      const v = cy / view.height;
       const r = Math.hypot((x - u) / s, ((y - v) * view.height) / (120 * s));
       if (r < best.r) best = { u, v, r };
     });
@@ -16754,9 +17815,46 @@ const dessert = (() => {
       if (gesture?.pointer === e.pointerId) stopGesture();
     };
   }
+  // A touch dispenses one rosette. Dwell controls its height and diameter.
+  // Feed the next rosette by arc length, independently of pointer frequency.
+  function pump(g, time) {
+    const doses = g.group.doses;
+    const t = clamp((time - g.pressAt) / 670, 0, 1);
+    doses[doses.length - 1] = +(0.62 + 0.64 * (1 - (1 - t) ** 2)).toFixed(3);
+    return t < 1;
+  }
+  function pipe(g, point) {
+    const pts = g.group.points,
+      doses = g.group.doses;
+    const now = performance.now();
+    const add = (pt) => {
+      pts.push(pt);
+      doses.push(0.62);
+      g.pressAt = now;
+      if (!g.soundAt || now - g.soundAt > 90) {
+        tone('pat', 0.58);
+        g.soundAt = now;
+      }
+    };
+    const to = snap(point);
+    const distance = (a, b) => Math.hypot((a[0] - b[0]) * 250, (a[1] - b[1]) * 216);
+    if (!pts.length) add(to);
+    const size = g.group.size;
+    while (countMarks() < 48) {
+      const last = pts.at(-1),
+        d = distance(last, to);
+      const step = size * (28 + doses.at(-1) * 27);
+      if (d < step) break;
+      doses[doses.length - 1] = Math.max(doses.at(-1), 0.84);
+      add(to.map((v, i) => +(last[i] + ((v - last[i]) * step) / d).toFixed(3)));
+    }
+    g.cursor = to;
+    request();
+  }
   function stroke(point) {
-    const g = gesture,
-      pts = g.group.points,
+    const g = gesture;
+    if (!cake && g.type === 'paint' && g.group.points.length === 180) iceSyrup.makeRoom(g.group);
+    const pts = g.group.points,
       last = pts.at(-1);
     if (g.type === 'move') {
       if (Math.hypot(g.x - g.cx, g.y - g.cy) < 3) return;
@@ -16775,6 +17873,16 @@ const dessert = (() => {
         ? Math.hypot((x - last[0]) * (cake ? 250 : 145), (y - last[1]) * (cake ? 72 : view.height))
         : 0;
       if ((last && distance < 4) || pts.length >= 180) return;
+      if (!cake) {
+        const now = performance.now();
+        if (!last && !onFood(point)) return;
+        const speed = distance / Math.max(6, now - (g.restAt ?? now));
+        const target = 0.53 + 0.71 / (1 + speed * 2.1);
+        g.rate = last ? g.rate * 0.62 + target * 0.38 : 0.94;
+        g.group.pool = 0;
+        g.group.flow.push(+g.rate.toFixed(3));
+        iceSyrup.add(g.group, now);
+      }
       const steps = cake ? Math.max(1, Math.ceil(distance / 19)) : 1;
       for (let i = 1; i <= steps && pts.length < 180; i++) {
         const next =
@@ -16794,10 +17902,11 @@ const dessert = (() => {
     } else {
       if (!onFood(point)) return;
       const pos = snap(point);
-      if (last && (!cake || tool > 2 || Math.hypot(pos[0] - last[0], pos[1] - last[1]) < 0.245)) return;
+      if (g.group.doses) return pipe(g, point);
+      if (last) return;
       if (countMarks() >= 48) return;
       pts.push(pos);
-      if (cake && tool < 3) g.cursor = pos;
+
       tone(cake && tool < 3 ? 'pat' : 'fruit', 0.7);
     }
     request();
@@ -16805,6 +17914,7 @@ const dessert = (() => {
   function canvasDown(e) {
     if (!view || !e.isPrimary || e.button !== 0 || gesture || popup.open) return;
     if (coffee) return bar.down(e, pointAt(e));
+    updateView();
     if (d.stage === 3) {
       if (!cake) fx.biteX = pointAt(e)[0];
       taste();
@@ -16818,6 +17928,7 @@ const dessert = (() => {
     if (d.stage === 1) {
       if (d.paint.length >= 24) return toast('先撤回一笔再画吧');
       const group = { id: d.sauce, points: [], size: fx.size };
+      if (!cake) group.flow = [];
       if (!startGesture(e, { type: 'paint', group })) return;
       d.paint.push(group);
       tone(cake ? 'pat' : 'sauce');
@@ -16832,15 +17943,21 @@ const dessert = (() => {
       d.lines.push(group);
     } else {
       const x = pt[0] * (cake ? 250 : 145),
-        y = cake ? pt[1] * 72 - 21 : pt[1] * view.height;
+        y = view.writing ? pt[1] * 216 : cake ? pt[1] * 72 - 21 : pt[1] * view.height;
       const found = A.marks(kind, d, view)
         .reverse()
-        .find((a) => Math.abs(a.x - x) < a.w * 0.54 + 5 && y < a.y + 8 && y > a.y - a.h * 0.88);
+        .find((a) =>
+          view.writing
+            ? Math.hypot((x - a.x) / a.w, (y - a.point[1] * 216) / a.h) < 0.48
+            : Math.abs(a.x - x) < a.w * 0.54 + 5 && y < a.y + 8 && y > a.y - a.h * 0.88,
+        );
       if (found) {
         const group = d.marks.find((g) => g.points.includes(found.point));
         if (fx.erase) {
           remember();
-          group.points.splice(group.points.indexOf(found.point), 1);
+          const index = group.points.indexOf(found.point);
+          group.points.splice(index, 1);
+          group.doses?.splice(index, 1);
           if (!group.points.length) d.marks.splice(d.marks.indexOf(group), 1);
           change('undo');
           return;
@@ -16860,6 +17977,7 @@ const dessert = (() => {
       if (fx.erase || !onFood(pt)) return;
       if (countMarks() >= 48) return toast('装饰放满啦，先撤回一些吧');
       const group = { id: tool, points: [], size: fx.size };
+      if (piping()) group.doses = [];
       if (!startGesture(e, { type: 'stamp', group })) return;
       remember();
       d.marks.push(group);
@@ -16872,10 +17990,17 @@ const dessert = (() => {
     if (!g) return;
     gesture = null;
     $('ghost').hidden = true;
+    if (g.type === 'spoon') {
+      fx.amount = event?.type === 'pointerup' ? Math.max(fx.amount, 0.56) : g.start;
+      fx.pick = fx.amount ? { x: 0, y: 0, amount: fx.amount } : null;
+      tone('rice');
+      render();
+      return;
+    }
     if (g.type === 'dig') {
       if (event?.type === 'pointerup') {
         const pos = basinPoint(event);
-        if (pos.top && fx.amount >= 0.48) return land(pos.x);
+        if (pos.top && fx.amount >= 0.4) return land(pos.x);
       }
       fx.pick = fx.amount ? { x: 0, y: 0, amount: fx.amount } : null;
       render();
@@ -16895,12 +18020,17 @@ const dessert = (() => {
 
     if (g.type === 'paint') {
       if (!g.hit) d.paint.pop();
+      else if (!cake) iceSyrup.pool(g.group, performance.now());
       else if (cake && !d.coated && R.coverage(d) === 100) {
         d.coated = true;
         d.frost = d.sauce;
         d.completedAt = d.paint.length;
         tone('spark');
       }
+    }
+    if (g.type === 'stamp' && g.group.doses && g.group.points.length) {
+      pump(g, performance.now());
+      if (!reduced) fx.finish = { point: g.group.points.at(-1), time: performance.now() };
     }
     if (g.type === 'stamp' && !g.group.points.length) {
       edits.pop();
@@ -17039,16 +18169,20 @@ const dessert = (() => {
               [
                 'flower',
                 '裱花和许愿',
-                '选奶油花，在蛋糕上轻点、滑动或直接裱一圈。「写字」可以画细线。切换大小后拖入水果和蜡烛，做好后可以点亮、吹灭、切蛋糕。',
+                '选奶油花，轻点挤一小朵，按住挤大朵，松手收尖。拖动连续挤一排，也能直接裱一圈。「写字」可以画细线。切换大小后拖入水果和蜡烛，做好后可以点亮、吹灭、切蛋糕。',
               ],
             ]
           : [
               [
                 'rice',
                 '挖一球',
-                '选口味，在冰盒里横着刮，再拖到上方容器松手。刮得越多，球越大。也能用「挖一勺」「放上去」。最多三球。',
+                '选口味，在冰盒里横着刮，再拖到上方容器松手。轻刮是小球，来回刮能挖大球。也能用「按住挖球」控制分量，再点「放上去」。最多三球。',
               ],
-              ['sauce', '画上甜酱', '在冰球上画出花纹，或者点「自动淋酱」。可以换颜色继续画，也可以不加。'],
+              [
+                'sauce',
+                '画上甜酱',
+                '按住让酱滴变大，慢拖淋厚，快划出细线。松手看酱汁顺着球面滑下。可以换口味接着淋，也能点「自动淋酱」。',
+              ],
               [
                 'flower',
                 '加点装饰',
@@ -17106,7 +18240,7 @@ const dessert = (() => {
       if (!b || (d.layers.length > 0 && !fx.amount && d.layers.length >= (order()?.layers.length || 1)))
         return button('next', '装好就能去淋酱，最多可以叠三球');
       const y = b.y / canvas.height;
-      if (fx.amount >= 0.48)
+      if (fx.amount >= 0.4)
         return path('把勺子拖到上方容器里再松手', [
           [0.5, y],
           [0.5, 0.26],
@@ -17136,6 +18270,12 @@ const dessert = (() => {
         [x - 0.2, y],
         [x, y + 0.09],
         [x + 0.2, y - 0.06],
+      ]);
+    if (piping() && !d.marks.length)
+      return path('按住挤一朵，往旁边滑就能连着挤', [
+        [x - 0.21, y],
+        [x, y - 0.16],
+        [x + 0.21, y],
       ]);
     if (d.marks.length) return { ...button('next', '装饰好就能品尝，也可以继续摆放'), delay: 16000 };
     return path(cake ? '点一下蛋糕表面，拖动能连续挤花' : '拖一件小料到冰球上，松开摆好', [[x, y]]);
@@ -17168,7 +18308,14 @@ const dessert = (() => {
           if (coffee) {
             if (e.type === 'pointerup' && bar.busy() && view) bar.move(e, pointAt(e));
             bar.up(e);
-          } else if (gesture?.pointer === e.pointerId) stopGesture(e);
+          } else if (gesture?.pointer === e.pointerId) {
+            if (e.type === 'pointerup' && gesture.group) {
+              gesture.cx = e.clientX;
+              gesture.cy = e.clientY;
+              stroke(pointAt(e));
+            }
+            stopGesture(e);
+          }
         };
     popup.addEventListener('close', request);
     window.addEventListener('blur', stopGesture);
