@@ -6867,7 +6867,19 @@ function validBento(design) {
           knownKey(sauces, item.stroke) &&
           inUnit(item.thickness) &&
           item.thickness > 0 &&
-          validPath(item.path, 1, 1100)
+          validPath(item.path, 1, 1100) &&
+          (item.pools === undefined ||
+            (Array.isArray(item.pools) &&
+              item.pools.length <= 64 &&
+              item.pools.every(
+                (q) =>
+                  Array.isArray(q) &&
+                  q.length === 2 &&
+                  Number.isInteger(q[0]) &&
+                  q[0] >= 0 &&
+                  q[0] < item.path.length &&
+                  inUnit(q[1]),
+              )))
         );
       if (
         !inUnit(item.x) ||
@@ -6897,6 +6909,16 @@ function surface(w, h = w) {
   c.width = Math.round(w);
   c.height = Math.round(h);
   return c;
+}
+// Changing either dimension clears the bitmap. ResizeObserver runs after
+// animation callbacks, so a reset must be repainted before this frame ends.
+function resizeSurface(canvas, w, h) {
+  w = Math.round(w);
+  h = Math.round(h);
+  if (canvas.width === w && canvas.height === h) return false;
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  return true;
 }
 function rng(seed) {
   return () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 4294967296;
@@ -7263,6 +7285,21 @@ function drawSauce(p, g, it) {
   line(base, 1, 0);
   line(hi, 0.72, -0.055);
   line('#ffffff88', 0.18, -0.23);
+  for (const [index, t] of it.pools || []) {
+    const [u, v] = it.path[index];
+    const x = g.x + u * g.w,
+      y = g.y + v * g.h,
+      r = size * (0.48 + 0.98 * t);
+    const glaze = p.createRadialGradient(x - r * 0.3, y - r * 0.4, 0, x, y, r);
+    glaze.addColorStop(0, '#fff8e4');
+    glaze.addColorStop(0.17, hi);
+    glaze.addColorStop(0.48, hi);
+    glaze.addColorStop(1, base);
+    p.beginPath();
+    p.ellipse(x, y, r, r * 0.89, 0, 0, tau);
+    p.fillStyle = glaze;
+    p.fill();
+  }
   p.restore();
 }
 function drawPiece(p, g, it, fx = {}) {
@@ -7495,7 +7532,8 @@ function chooseTool(t) {
 // Some ingredients (e.g. shiso) also appear as serving accessories.
 const edibleItems = new Set(['dish', 'rice', 'decor'].flatMap((id) => Object.values(tabs[id][2]).flat()));
 function placementSound(item) {
-  if (['paper', 'paper2', 'leaf', 'lettuce', 'shiso', 'pinkcup', 'greencup'].includes(item.key)) return 'leaf';
+  if (['paper', 'paper2', 'leaf', 'lettuce', 'shiso', 'pinkcup', 'greencup'].includes(item.key))
+    return 'leaf';
   if (['sesame', 'nori', 'sprinkles'].includes(item.key)) return 'sprinkle';
   if (['divider', 'flag', 'blueflag', 'pickchick', 'pickheart'].includes(item.key)) return 'sticks';
   if (['rice', 'grains', 'onigiri', 'bear', 'fried'].includes(item.key)) return 'rice';
@@ -7580,7 +7618,7 @@ function sync() {
   board.className = tool?.stroke ? 'draw' : tool ? 'place' : mode ? 'pick' : '';
   $('hint').hidden = !(tool || mode);
   $('hint').textContent = tool?.stroke
-    ? '按住滑动挤酱'
+    ? '滑动挤酱，停留挤大滴'
     : tool
       ? '点击想放的位置'
       : mode
@@ -7595,11 +7633,13 @@ function resizeBoard() {
   pixelRatio = Math.min(3, Math.max(1, devicePixelRatio || 1), 1860 / Math.max(r.width, r.height));
   const w = Math.round(r.width * pixelRatio),
     h = Math.round(r.height * pixelRatio);
-  board.width = w;
-  board.height = h;
+  const resized = resizeSurface(board, w, h);
   view = geometry(w, h, state.box, Math.min(0.935, boxes[state.box].w > 800 ? 0.91 : 0.95));
   if (!cache || cache.width !== w || cache.height !== h) cache = surface(w, h);
-  invalidate();
+  if (!resized) return invalidate();
+  cancelAnimationFrame(raf);
+  dirty = true;
+  paint(performance.now());
 }
 function frame() {
   if (!raf) raf = requestAnimationFrame(paint);
@@ -7608,9 +7648,26 @@ function invalidate() {
   dirty = true;
   frame();
 }
+// A pause feeds one puddle at the current sample. Only its volume survives
+// in the lunch, not event timestamps or the frame rate of the device.
+function poolSauce(a, now) {
+  const t = clamp((now - a.stationary - 115) / 740, 0, 1);
+  if (t > 0) {
+    const item = state.items[a.index];
+    const pools = (item.pools ??= []);
+    const i = item.path.length - 1;
+    if (pools.at(-1)?.[0] !== i) {
+      if (pools.length >= 64) return false;
+      pools.push([i, 0]);
+    }
+    pools.at(-1)[1] = +Math.sqrt(t).toFixed(3);
+  }
+  return t < 1;
+}
 function paint(now) {
   raf = 0;
   if (!view) return;
+  if (action?.kind === 'draw' && poolSauce(action, now)) frame();
   const { width: w, height: h } = board;
   const focus =
     action?.kind === 'move' || action?.kind === 'pinch' || action?.kind === 'draw'
@@ -7724,7 +7781,7 @@ function beginBoard(e) {
     const before = clone(state),
       startPoint = contain(view, pt),
       index = state.items.push({ ...tool, path: [[startPoint.x, startPoint.y]] }) - 1;
-    action = { ...start, kind: 'draw', index, before };
+    action = { ...start, kind: 'draw', index, before, stationary: performance.now() };
     tone('sauce');
   } else if (tool) {
     action = { ...start, kind: 'place' };
@@ -7786,7 +7843,12 @@ function moveBoard(e) {
   } else if (a.kind === 'draw') {
     const q = contain(view, pt),
       last = it.path[it.path.length - 1];
-    if (it.path.length < 1100 && Math.hypot(last[0] - q.x, last[1] - q.y) > 0.003) it.path.push([q.x, q.y]);
+    if (it.path.length < 1100 && Math.hypot(last[0] - q.x, last[1] - q.y) > 0.003) {
+      const now = performance.now();
+      poolSauce(a, now);
+      it.path.push([q.x, q.y]);
+      a.stationary = now;
+    }
   } else if (a.kind === 'move') {
     it.x = pt.x - a.anchor.x;
     it.y = pt.y - a.anchor.y;
@@ -7812,6 +7874,7 @@ function endBoard(e, cancel = false) {
     };
     return;
   }
+  if (!cancel && a.kind === 'draw') poolSauce(a, performance.now());
   action = null;
   hover = null;
   if (cancel) {
@@ -7826,7 +7889,8 @@ function endBoard(e, cancel = false) {
       goalProgress('draw');
       say('继续画，或点筷子收笔');
     } else if (a.kind === 'move') {
-      const old = a.before.items[a.index], item = state.items[a.index];
+      const old = a.before.items[a.index],
+        item = state.items[a.index];
       if (Math.hypot(old.x - item.x, old.y - item.y) > 0.012) tone(placementSound(item), 0.72);
     }
   }
@@ -8204,6 +8268,11 @@ function dragCard(e) {
 function endDrag(e, cancel = false) {
   const a = panDrag;
   if (!a || e.pointerId !== a.id) return;
+  // A short flick may produce a release on the board before any move.
+  if (!cancel && !a.kind && a.draggable && inside(view, point(e))) {
+    a.kind = 'put';
+    a.item = itemFor(a.k);
+  }
   panDrag = null;
   hover = null;
   $('ghost').hidden = true;
@@ -10601,6 +10670,8 @@ const sugar = (() => {
     auto = false,
     coating = 0,
     spin = 0,
+    depth = 0,
+    swivel = 0,
     scale = 1,
     raf = 0,
     idleTimer = 0,
@@ -10663,6 +10734,7 @@ const sugar = (() => {
     gesture = null;
     auto = false;
     spin = 0;
+    depth = swivel = 0;
   }
   function leave() {
     saveDip();
@@ -11170,10 +11242,12 @@ const sugar = (() => {
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return;
     const ratio = Math.min(2.5, devicePixelRatio || 1, 1720 / Math.max(r.width, r.height));
-    canvas.width = Math.round(r.width * ratio);
-    canvas.height = Math.round(r.height * ratio);
+    const resized = resizeSurface(canvas, r.width * ratio, r.height * ratio);
     scale = Math.min(canvas.width, canvas.height) / 800;
-    requestDraw();
+    if (!resized) return requestDraw();
+    clearTimeout(idleTimer);
+    cancelAnimationFrame(raf);
+    draw(performance.now());
   }
   function requestDraw() {
     clearTimeout(idleTimer);
@@ -11224,14 +11298,57 @@ const sugar = (() => {
       } else updateMeter();
     }
     const time = reduced ? 0 : now;
-    candyArt.pan(p, time, active);
-    const angle = 0.92 + (active && auto ? Math.sin(time * 0.005) * 0.32 : spin);
-    const size = active ? 0.84 : 0.98;
-    const x = 334 - Math.sin(angle) * 62,
-      y = 334 + Math.cos(angle) * 62;
-    candyArt.placeStick(p, current(), x, y, size, angle, { dip: coating, time, shadow: active ? 0.1 : 1.5 });
-    if (active && coating < 1) {
+    const down = active && coating < 1;
+    const target = down ? (auto ? Math.sin(time * 0.005) * 0.32 : spin) : 0;
+    const follow = reduced ? 1 : 1 - Math.exp(-dt / (down ? 63 : 111));
+    depth += (Number(down) - depth) * follow;
+    swivel += (target - swivel) * follow;
+    candyArt.pan(p, time, down);
+    const angle = 0.92 + swivel;
+    const size = 0.98 - depth * 0.14;
+    const x = 334 - Math.sin(angle) * 62 + 28 * swivel,
+      y = 334 + Math.cos(angle) * 62 - 18 * (1 - depth);
+    // As the stick rises, viscous threads stretch towards the surface,
+    // break at different times and leave small rings on the syrup.
+    if (!down && depth > 0.015 && coating > 0.04 && !reduced) {
+      const slots = candyArt.layout(current().items);
       p.save();
+      p.lineCap = 'round';
+      for (let i = 0; i < slots.length; i += 2) {
+        const q = slots[i],
+          a = (q.y - 400) * size;
+        const u = x - Math.sin(angle) * a,
+          v = y + Math.cos(angle) * a + q.h * size * 0.26;
+        const t = clamp((1 - depth) / (0.67 + (i % 5) * 0.068), 0, 1.45);
+        if (Math.hypot(u - 334, v - 334) > 215) continue;
+        const len = 48 * Math.min(1, t);
+        if (t < 1) {
+          p.beginPath();
+          p.moveTo(u, v);
+          p.quadraticCurveTo(u + 5, v + len * 0.6, u - 4, v + len);
+          p.lineWidth = (1 - t) * 8 + 1;
+          p.strokeStyle = '#d48022ce';
+          p.stroke();
+          p.lineWidth *= 0.44;
+          p.strokeStyle = '#fff4b3';
+          p.stroke();
+        } else {
+          const r = (t - 1) / 0.45;
+          p.beginPath();
+          p.ellipse(u - 4, v + len, 4 + 19 * r, 2 + 10 * r, 0, 0, tau);
+          p.lineWidth = 2;
+          p.globalAlpha = 1 - r;
+          p.strokeStyle = '#fff1b4';
+          p.stroke();
+          p.globalAlpha = 1;
+        }
+      }
+      p.restore();
+    }
+    candyArt.placeStick(p, current(), x, y, size, angle, { dip: coating, time, shadow: 1.5 - depth * 1.4 });
+    if (depth > 0.015) {
+      p.save();
+      p.globalAlpha = depth;
       p.beginPath();
       p.arc(334, 334, 228, 0, tau);
       p.clip();
@@ -11244,7 +11361,7 @@ const sugar = (() => {
       p.stroke();
       p.restore();
     }
-    if (active) requestDraw();
+    if (down || depth > 0.015 || Math.abs(swivel) > 0.005) requestDraw();
     else idleDraw();
   }
   function draw(now) {
@@ -12611,7 +12728,8 @@ const tea = (() => {
   }
   function openAt(stage) {
     stop();
-    if (stage < 3) d.mix = 0;
+    // Only a change to the liquid recipe resets mixing (teaMenu.update).
+    // Looking back or changing sugar and ice leaves the blend intact.
     d.stage = stage;
     fx = {};
     sip = 0;
@@ -13038,10 +13156,11 @@ const tea = (() => {
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return;
     const pixel = Math.min(2.5, devicePixelRatio || 1, 1800 / Math.max(r.width, r.height));
-    canvas.width = Math.round(r.width * pixel);
-    canvas.height = Math.round(r.height * pixel);
+    const resized = resizeSurface(canvas, r.width * pixel, r.height * pixel);
     scale = Math.min(canvas.width / 568, canvas.height / 660);
-    request();
+    if (!resized) return request();
+    cancelAnimationFrame(frameId);
+    draw(performance.now());
   }
   function request() {
     if (!frameId && !shop.hidden && !document.hidden) frameId = requestAnimationFrame(draw);
@@ -13280,6 +13399,7 @@ const tea = (() => {
         return;
       }
       if (motion.kind === 'mix') {
+        if (e.type === 'pointerup') moveCup(e);
         advance(performance.now());
         if (!motion) return;
       }
@@ -13287,14 +13407,15 @@ const tea = (() => {
     }
     el.addEventListener('pointerdown', down);
     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(event, up);
-    el.addEventListener('pointermove', (e) => {
+    function moveCup(e) {
       if (motion?.kind !== 'mix' || motion.id !== e.pointerId) return;
       const delta = e.clientX - motion.x;
       motion.x = e.clientX;
       motion.velocity += delta;
       // About five 1/3-width round trips, with no time limit.
       motion.travel += Math.min(Math.abs(delta) / motion.width, 0.36) * 30;
-    });
+    }
+    el.addEventListener('pointermove', moveCup);
     if (el !== canvas)
       el.onclick = (e) => {
         if (e.detail === 0 && !motion) {
@@ -13567,7 +13688,7 @@ const dessertMenu = new Map([
       short: '蛋糕',
       host: '小仓鼠',
       action: '做蛋糕',
-      hint: '叠夹心，挤朵奶油花',
+      hint: '叠夹心，淋酱和裱花',
       steps: ['叠胚', '抹面', '裱花', '庆祝'],
       bases: [
         ['原味', 'cakeCap0'],
@@ -13633,6 +13754,7 @@ const dessertRecipe = (() => {
     Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n) && Math.abs(n) <= 1.5);
   function valid(kind, d) {
     const m = dessertMenu.get(kind);
+    const bottles = dessertMenu.get('ice').sauces;
     const group = (g, items, limit) =>
       index(g?.id, items) &&
       Array.isArray(g.points) &&
@@ -13640,12 +13762,12 @@ const dessertRecipe = (() => {
       g.points.length <= limit &&
       g.points.every(point) &&
       (g.flow === undefined ||
-        (kind === 'ice' &&
-          items === m.sauces &&
+        (items === bottles &&
           Array.isArray(g.flow) &&
           g.flow.length === g.points.length &&
           g.flow.every((n) => Number.isFinite(n) && n >= 0.4 && n <= 2.5))) &&
-      (g.pool === undefined || (kind === 'ice' && Number.isFinite(g.pool) && g.pool >= 0 && g.pool <= 1)) &&
+      (g.pool === undefined ||
+        (items === bottles && Number.isFinite(g.pool) && g.pool >= 0 && g.pool <= 1)) &&
       (g.doses === undefined ||
         (kind === 'cake' &&
           items === m.decor &&
@@ -13680,6 +13802,13 @@ const dessertRecipe = (() => {
           d.lines.length <= 32 &&
           d.lines.every((g) => group(g, m.sauces, 200)) &&
           d.lines.reduce((n, g) => n + g.points.length, 0) <= 2400)) &&
+      (d.syrup === undefined ||
+        (kind === 'cake' &&
+          Array.isArray(d.syrup) &&
+          d.syrup.length <= 24 &&
+          d.syrup.every(
+            (g) => group(g, bottles, 180) && g.points.every(([x, y]) => Math.hypot(x, y) <= 1.002),
+          ))) &&
       (d.completedAt === undefined ||
         (kind === 'cake' &&
           d.coated &&
@@ -13753,6 +13882,7 @@ const dessertRecipe = (() => {
             d.frost ?? d.sauce,
             d.paint.some((g) => g.id !== (d.frost ?? d.sauce)) ? d.paint : [],
             d.lines || [],
+            d.syrup || [],
           ]
         : [d.paint, d.scoops || d.layers.map(() => [0, 1])],
       d.marks,
@@ -13791,7 +13921,7 @@ const dessertRecipe = (() => {
 
 // A sauce trail is a shallow height field. Pooling, sagging and drips share
 // the same surface, so wet joins have one reflection instead of stamped dots.
-const iceSyrup = (() => {
+const dessertSyrup = (() => {
   // Body, reflected light, travel on a steep face, time to settle, opacity.
   const sauces = [
     [[68, 27, 15], [139, 74, 49], 0.8, 1860, 251],
@@ -13800,7 +13930,7 @@ const iceSyrup = (() => {
     [[224, 194, 143], [255, 250, 225], 0.81, 1700, 248],
   ];
   const K = 1.45,
-    w = 600,
+    w = 792,
     h = 992;
   let height, buffer, ctx, pixels, glaze, q, cache;
   function allocate() {
@@ -13871,14 +14001,16 @@ const iceSyrup = (() => {
     if (!g.points.length) return;
     const [base, light, speed, duration, alpha] = sauces[g.id];
     const age = now === undefined ? null : times.get(g);
-    const radius = 8.8 * (g.size || 1);
+    const radius = (v.cake ? 10.5 : 8.8) * (g.size || 1);
+    const ox = v.cake ? 270 : 205,
+      oy = v.cake ? 245 : 20;
     let l = w,
       r = 0,
       top = h,
       bottom = 0;
-    function bead(x, y, rad) {
-      const u = (x + 205) * K,
-        z = (y + 20) * K;
+    function bead(x, y, rad, aspect = 1) {
+      const u = (x + ox) * K,
+        z = (y + oy) * K;
       const a = rad * K,
         a2 = a * a;
       const x0 = Math.max(2, Math.floor(u - a)),
@@ -13891,7 +14023,7 @@ const iceSyrup = (() => {
       top = Math.min(y0, top);
       bottom = Math.max(y1, bottom);
       for (let j = y0; j <= y1; j++) {
-        const d = a2 - (j - z) ** 2;
+        const d = a2 - ((j - z) / aspect) ** 2;
         const k = j * w;
         for (let i = x0; i <= x1; i++) {
           const mass = d - (i - u) ** 2;
@@ -13922,7 +14054,7 @@ const iceSyrup = (() => {
         const t = j / n,
           z = len * t;
         const neck = Math.min(1, len / (rad * 3));
-        const breadth = 1.08 - 0.57 * neck * Math.sin(Math.PI * t ** 0.69) + 0.32 * (1 - t) ** 3;
+        const breadth = 1.04 - 0.53 * neck * Math.sin(Math.PI * t ** 0.69) + 0.62 * (1 - t) ** 5;
         bead(
           x + tilt * z * (1 - t * 0.48) + 1.75 * Math.sin(z / 12 + y / 18) * t,
           y + z,
@@ -13933,7 +14065,7 @@ const iceSyrup = (() => {
     let points = g.points.map(([u, z], i) => {
       const t = age?.[i] === undefined ? 1 : clamp((now - age[i]) / duration, 0, 1);
       const volume = g.flow?.[i] ?? (i === g.points.length - 1 ? 1 + (g.pool || 0) : 1);
-      return [u * 145, z * v.height, volume, 1 - (1 - t) ** 2.4];
+      return [u * (v.cake ? 250 : 145), z * (v.cake ? 250 : v.height), volume, 1 - (1 - t) ** 2.4];
     });
     for (let pass = 0; pass < 3; pass++) {
       points = points.map((a, i) => {
@@ -13943,53 +14075,56 @@ const iceSyrup = (() => {
         );
       });
     }
-    let path = 0,
-      next = 19 + 18 * (1 + Math.cos(points[0][1] * 0.3)),
-      last;
-    const total = points.reduce(
-      (sum, [x, y], i) => (i ? sum + Math.hypot(x - points[i - 1][0], y - points[i - 1][1]) : 0),
-      0,
-    );
-    for (let i = 0; i < points.length; i++) {
-      const [x, y, dose, t] = points[i];
-      const tilt = slope(x, y);
-      const slopePhase = x / 28 + y / 24;
-      const wave = Math.cos(slopePhase) * 0.39 + Math.cos(1.63 * slopePhase) * 0.15;
-      const sag = t * speed * (7 + 8 * dose) * (1 + wave);
-      const u = x + sag * tilt,
-        z = y + sag;
-      const rad = radius * dose ** 0.78 * (0.86 + 0.2 * t + 0.095 * Math.cos(x * 0.09 + y * 0.063));
-      if (last) {
-        const dist = Math.hypot(u - last[0], z - last[1]);
-        const n = Math.ceil(dist / 1.9);
-        for (let j = 1; j < n; j++) {
-          const a = j / n;
-          bead(last[0] + a * (u - last[0]), last[1] + a * (z - last[1]), last[2] + a * (rad - last[2]));
-        }
-        // Anchor drip sites to the deposited line. Measuring the moving edge
-        // would jump from sample to sample as the sauce slides downhill.
-        path += Math.hypot(x - points[i - 1][0], y - points[i - 1][1]);
-      }
-      bead(u, z, rad);
-      const tail = i === points.length - 1;
-      const pool = Math.max(0, dose - 1.2);
-      const gather = (1 + Math.sin(x * 0.069 + y * 0.153)) * 0.5;
-      if ((path >= next && path < total - 26) || tail || pool > 0.22) {
-        const flow = tail || pool ? 18 + gather * 13 + pool * 63 : 21 + 42 * gather;
-        const len = flow * t * speed * (g.size || 1);
-        const breadth = Math.min(rad, radius * 1.23) * (tail ? 0.94 : 0.61 + 0.24 * gather);
-        drip(u, z, breadth, len, tilt);
-        if (tail || pool > 0.22) {
-          // Elongate the puddle near the nozzle into the head of the run.
-          for (let j = 1; j <= 6; j++) {
-            const f = j / 6;
-            const dy = Math.min(len * 0.55, rad * 1.65) * f;
-            bead(u + tilt * dy, z + dy, rad * (1 - 0.45 * f));
+    if (v.cake) cakeTrail(points, v, radius, speed, bead, drip);
+    else {
+      let path = 0,
+        next = 19 + 18 * (1 + Math.cos(points[0][1] * 0.3)),
+        last;
+      const total = points.reduce(
+        (sum, [x, y], i) => (i ? sum + Math.hypot(x - points[i - 1][0], y - points[i - 1][1]) : 0),
+        0,
+      );
+      for (let i = 0; i < points.length; i++) {
+        const [x, y, dose, t] = points[i];
+        const tilt = slope(x, y);
+        const slopePhase = x / 28 + y / 24;
+        const wave = Math.cos(slopePhase) * 0.39 + Math.cos(1.63 * slopePhase) * 0.15;
+        const sag = t * speed * (7 + 8 * dose) * (1 + wave);
+        const u = x + sag * tilt,
+          z = y + sag;
+        const rad = radius * dose ** 0.78 * (0.86 + 0.2 * t + 0.095 * Math.cos(x * 0.09 + y * 0.063));
+        if (last) {
+          const dist = Math.hypot(u - last[0], z - last[1]);
+          const n = Math.ceil(dist / 1.9);
+          for (let j = 1; j < n; j++) {
+            const a = j / n;
+            bead(last[0] + a * (u - last[0]), last[1] + a * (z - last[1]), last[2] + a * (rad - last[2]));
           }
+          // Anchor drip sites to the deposited line. Measuring the moving edge
+          // would jump from sample to sample as the sauce slides downhill.
+          path += Math.hypot(x - points[i - 1][0], y - points[i - 1][1]);
         }
-        next = path + 64 + 28 * Math.sin(path / 17 + y / 14);
+        bead(u, z, rad);
+        const tail = i === points.length - 1;
+        const pool = Math.max(0, dose - 1.2);
+        const gather = (1 + Math.sin(x * 0.069 + y * 0.153)) * 0.5;
+        if ((path >= next && path < total - 26) || tail || pool > 0.22) {
+          const flow = tail || pool ? 18 + gather * 13 + pool * 63 : 21 + 42 * gather;
+          const len = flow * t * speed * (g.size || 1);
+          const breadth = Math.min(rad, radius * 1.23) * (tail ? 0.94 : 0.61 + 0.24 * gather);
+          drip(u, z, breadth, len, tilt);
+          if (tail || pool > 0.22) {
+            // Elongate the puddle near the nozzle into the head of the run.
+            for (let j = 1; j <= 6; j++) {
+              const f = j / 6;
+              const dy = Math.min(len * 0.55, rad * 1.65) * f;
+              bead(u + tilt * dy, z + dy, rad * (1 - 0.45 * f));
+            }
+          }
+          next = path + 64 + 28 * Math.sin(path / 17 + y / 14);
+        }
+        last = [u, z, rad];
       }
-      last = [u, z, rad];
     }
     if (l > r) return;
     // Smooth the joins with neighbouring samples, as surface tension would.
@@ -14041,36 +14176,122 @@ const iceSyrup = (() => {
     const width = r - l + 2,
       rows = bottom - top + 6;
     ctx.putImageData(pixels, 0, 0, l, top, width, rows);
-    p.drawImage(buffer, l, top, width, rows, l / K - 205, top / K - 20, width / K, rows / K);
+    p.drawImage(buffer, l, top, width, rows, l / K - ox, top / K - oy, width / K, rows / K);
     for (let j = top; j <= bottom; j++) height.fill(0, j * w + l, j * w + r + 1);
+  }
+  // Store the path on a circular top. Work out where it crosses the lip
+  // before projecting it, so the same run stays on its slice when cut.
+  function cakeTrail(points, v, radius, speed, bead, drip) {
+    const c = Math.cos(v.turn),
+      s = Math.sin(v.turn);
+    const perspective = v.overhead ? 216 / 250 : 72 / 250;
+    const aspect = v.overhead ? 0.94 : 0.66;
+    let last,
+      arc = 0,
+      next = 0,
+      lastRun = -Infinity;
+    function ribbon(a, b) {
+      const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 1.6));
+      for (let j = 1; j <= n; j++) {
+        const t = j / n;
+        bead(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, aspect);
+      }
+    }
+    for (let i = 0; i < points.length; i++) {
+      const [u, z, dose, t] = points[i];
+      const distance = Math.hypot(u, z);
+      const x = (c * u + s * z) / Math.max(1, distance);
+      const y = (c * z - s * u) / Math.max(1, distance);
+      const rad = radius * dose ** 0.78 * (0.84 + 0.22 * t);
+      const r = Math.min(248, distance * (1 + t * speed * (0.018 + 0.047 * dose)));
+      const at = [x * r, y * r * perspective, rad];
+      if (!last) bead(...at, aspect);
+      else {
+        arc += Math.hypot(u - points[i - 1][0], z - points[i - 1][1]);
+        ribbon(last, at);
+      }
+      last = at;
+      // Pool on the flat surface. Only a deposit close enough to reach the
+      // edge can run down the side. A sustained squeeze feeds a longer drop.
+      const excess = Math.max(0, dose - 1.14);
+      const reach = Math.min(245, distance + rad + (14 + excess * 24) * speed);
+      if (reach < 218 || (arc < next && (excess < 0.16 || arc - lastRun < 18))) continue;
+      const wet = clamp((t - 0.07) / 0.93, 0, 1);
+      const spread = (reach - 218) / 27;
+      const edge = Math.min(249, r + (249 - r) * Math.min(1, wet * 2.6) * spread);
+      const foot = [x * edge, y * edge * perspective, rad * 0.86];
+      ribbon(at, foot);
+      // Avoid coupling drop spacing to length. A separate surface variation
+      // gives clusters of short runs punctuated by a slower, fuller drop.
+      const phase = 0.5 + 0.33 * Math.sin(u * 0.052 + z * 0.116) + 0.17 * Math.sin(z * 0.031 - u * 0.237);
+      const spacing = 0.5 + 0.5 * Math.sin(u * 0.123 - z * 0.049 + points[0][0] * 0.04);
+      next = arc + 32 + spacing * 44;
+      lastRun = arc;
+      if (v.overhead || y <= 0 || edge < 240) continue;
+      const delay = 0.06 + spacing * 0.2;
+      const fall = clamp((wet - delay) / (1 - delay), 0, 1) * clamp((edge - 240) / 7, 0, 1);
+      // Leave room for the rounded end of a heavy drop above the platter.
+      const max = v.depth * 0.76 + 4;
+      const len =
+        Math.min(
+          max,
+          (13 + phase ** 1.6 * 82 + excess * 79) * speed * (radius / 10.5) * Math.min(1.24, dose),
+        ) *
+        fall *
+        Math.min(1, y * 3);
+      drip(
+        foot[0],
+        foot[1],
+        Math.min(radius * 1.12, rad * (0.61 + 0.28 * phase)),
+        len,
+        -x * 0.055 + (spacing - 0.5) * 0.23,
+      );
+    }
   }
   // Cache cured trails as one transparent sheet. Long presses and the few
   // seconds after release only recalculate the drops which are still moving.
   function draw(p, d, v, now, active) {
-    if (!d.paint.length) return;
+    const list = v.cake ? d.syrup : d.paint;
+    if (!list?.length) return;
     if (!height) allocate();
-    const count =
-      now === undefined ? d.paint.length - (active ? 1 : 0) : d.paint.findIndex((g) => wet(g, now));
-    const dry = count === -1 ? d.paint.length : count;
+    if (v.turn) {
+      for (const g of list) render(p, g, v, now);
+      return;
+    }
+    const ox = v.cake ? 270 : 205,
+      oy = v.cake ? 245 : 20;
+    const count = now === undefined ? list.length - (active ? 1 : 0) : list.findIndex((g) => wet(g, now));
+    const dry = count === -1 ? list.length : count;
     if (
       !cache ||
       cache.cup !== d ||
+      cache.base !== d.base ||
+      cache.depth !== v.depth ||
+      cache.overhead !== v.overhead ||
       cache.layers !== v.height ||
       cache.scoop !== d.scoops?.at(-1) ||
       cache.n > dry ||
-      (cache.n && cache.last !== d.paint[cache.n - 1])
+      (cache.n && cache.last !== list[cache.n - 1])
     ) {
       q.setTransform(1, 0, 0, 1, 0, 0);
       q.clearRect(0, 0, w, h);
-      q.setTransform(K, 0, 0, K, 205 * K, 20 * K);
-      cache = { cup: d, layers: v.height, scoop: d.scoops?.at(-1), n: 0 };
+      q.setTransform(K, 0, 0, K, ox * K, oy * K);
+      cache = {
+        cup: d,
+        base: d.base,
+        depth: v.depth,
+        overhead: v.overhead,
+        layers: v.height,
+        scoop: d.scoops?.at(-1),
+        n: 0,
+      };
     }
     for (; cache.n < dry; cache.n++) {
-      cache.last = d.paint[cache.n];
+      cache.last = list[cache.n];
       render(q, cache.last, v);
     }
-    if (dry) p.drawImage(glaze, -205, -20, w / K, h / K);
-    for (let i = dry; i < d.paint.length; i++) render(p, d.paint[i], v, now);
+    if (dry) p.drawImage(glaze, -ox, -oy, w / K, h / K);
+    for (let i = dry; i < list.length; i++) render(p, list[i], v, now);
   }
   return { add, wet, pool, makeRoom, draw, nozzle };
 })();
@@ -14081,16 +14302,51 @@ const dessertArt = (() => {
   // The same stack is used for the camera, contacts, sauce and bite masks.
   function scoopStack(d) {
     const balls = [];
-    for (let i = d.layers.length - 1; i >= 0; i--) {
-      const [bias, size] = d.scoops?.[i] || [0, 1];
-      const above = balls[i + 1];
-      const y = above ? above.y + 74 * (size + above.size) : 120 * size;
-      balls[i] = { x: bias * 145, y, size, bias };
+    for (let i = 0; i < d.layers.length; i++) {
+      const [offset, size] = d.scoops?.[i] || [0, 1];
+      const prev = balls[i - 1];
+      // A small first scoop sinks into the opening. Its centre cannot land
+      // outside the rim. Upper scoops settle against the one beneath them.
+      const reach = d.base ? 0.2 : clamp(0.065 + (size - 0.64) * 0.19, 0.06, 0.17);
+      const lean = prev ? clamp(0.2 + (prev.size - size) * 0.19, 0.09, 0.26) : 0;
+      const bias = prev ? clamp(offset, prev.bias - lean, prev.bias + lean) : clamp(offset, -reach, reach);
+      balls.push({ x: bias * 145, size, bias });
+    }
+    for (let i = balls.length - 1; i >= 0; i--) {
+      const b = balls[i],
+        above = balls[i + 1];
+      b.y = above ? above.y + 74 * (b.size + above.size) : 120 * b.size;
     }
     return balls;
   }
   const cakeDepth = (d) => (d.layers.length ? 64 + (d.layers.length - 1) * 90 : 0);
   const coneHeight = [380, 208, 220];
+  const vesselWidth = [235, 305, 324];
+  // Inner front lips measured on the three vessel sprites, in scene units.
+  const lip = [
+    'M-109 33 C-99 62 89 62 108 33',
+    'M-143 31 C-140 58 142 58 143 31',
+    'M-155 34 Q-143 35 -126 51 Q-110 43 -88 57 Q-71 66 -51 55 Q-31 53 -10 60 Q5 64 23 55 Q42 51 61 58 Q73 62 91 54 Q107 47 118 51 Q135 58 155 34',
+  ];
+  const mouth = lip.map((path, i) => {
+    const w = vesselWidth[i] / 2;
+    return new Path2D(path + 'L' + w + ' 32 V132 H' + -w + ' V32 Z');
+  });
+  const seated = lip.map((path) => new Path2D(path + 'L380 32V-950H-380V32Z'));
+  function depthInVessel(base, size) {
+    // The visible back of the cone is about 54 units above the front lip.
+    // Small scoops slide well inside, broad ones rest across the opening.
+    const fit = clamp((size - 0.64) / 0.46, 0, 1);
+    return [99, 107, 111][base] - [36, 34, 34][base] * fit * (2 - fit);
+  }
+  function insideRim(base, ball) {
+    return ball.size * 150 + Math.abs(ball.x) < vesselWidth[base] * 0.51;
+  }
+  function visibleBottom(d, v, x) {
+    if (!v.balls.length || !insideRim(d.base, v.balls[0])) return v.height;
+    const u = clamp(x / (vesselWidth[d.base] * 0.46), -1, 1);
+    return v.seat + 30 + [23, 19, 27][d.base] * Math.sqrt(1 - u * u);
+  }
   const sizes = {
     ice: [
       [78, 115],
@@ -14123,14 +14379,14 @@ const dessertArt = (() => {
   ];
   for (const dims of Object.values(sizes)) dims.push(...extras);
   const iceMask = surface(750, 1590);
-  function view(kind, d, w, h, writing = false) {
+  function view(kind, d, w, h, writing = false, glazing = false) {
     if (writing) return { writing: true, scale: Math.min(w / 570, h / 510), x: w * 0.5, y: h * 0.48 };
     const cake = kind === 'cake',
       empty = !d.layers.length;
     const balls = cake ? [] : scoopStack(d);
     const height = balls.length ? balls[0].y + 118 * balls[0].size : 238,
       depth = cakeDepth(d);
-    const seat = empty ? 0 : height - [55, 65, 68][d.base] * (balls[0]?.size || 1);
+    const seat = empty || cake ? 0 : height - depthInVessel(d.base, balls[0].size);
     const closeup = d.stage === 1 || d.stage === 2;
     const bottom = cake ? depth + 183 : seat + coneHeight[d.base] + (d.base === 0 ? 85 : 49);
     const top = cake ? (empty ? 204 : 270) : empty ? 235 : 155;
@@ -14155,7 +14411,7 @@ const dessertArt = (() => {
       };
     }
     if (closeup) {
-      const above = d.stage === 1 ? (cake ? 141 : 58) : cake ? 264 : 157;
+      const above = glazing ? 180 : d.stage === 1 ? (cake ? 141 : 58) : cake ? 264 : 157;
       const below = cake ? depth + 104 : Math.max(height, 238) + 52;
       const scale = Math.min(w / (cake ? 596 : 406), h / (above + below));
       return {
@@ -14221,7 +14477,7 @@ const dessertArt = (() => {
   function vessel(p, d, v, eaten) {
     const y = v.seat,
       h = coneHeight[d.base],
-      w = [235, 305, 324][d.base];
+      w = vesselWidth[d.base];
     const key = dessertMenu.get('ice').bases[d.base][1];
     shadow(p, 25, y + h + 12, w * 0.81, 41);
     if (d.base === 0) {
@@ -14287,25 +14543,54 @@ const dessertArt = (() => {
     }
     if (left <= 0) return;
     const q = iceMask.getContext('2d');
+    const contact = 1 - clamp(-(fx.drop || 0) / 75, 0, 1);
+    const weight = left === 1 && n === 1 ? contact : 1;
+    p.save();
+    p.translate(0, v.seat);
+    const width = vesselWidth[d.base];
+    p.beginPath();
+    p.ellipse(0, 31, width * 0.457, d.base === 2 ? 27 : 22, 0, 0, tau);
+    p.clip();
+    shadow(p, v.balls[0].x, 35, width * 0.61, 39, 0.24 + weight * 0.66);
+    p.restore();
     q.setTransform(1, 0, 0, 1, 0, 0);
     q.clearRect(0, 0, iceMask.width, iceMask.height);
     q.setTransform(1.8, 0, 0, 1.8, 375, 400);
+    const inset = insideRim(d.base, v.balls[0]);
     for (let i = 0; i < left; i++) {
       const { x: px, y, size, bias } = v.balls[i];
-      const py = y + (i === n - 1 ? fx.drop || 0 : 0);
+      const fresh = i === n - 1;
+      if (fresh && fx.carry) continue;
+      const squash = fresh ? fx.squash || 0 : 0;
+      const py = y + (fresh ? fx.drop || 0 : 0) + 103 * size * squash;
       const w = 300 - i * 8;
       if (i) {
         q.globalCompositeOperation = 'source-atop';
-        shadow(q, px, py + 91 * size, 152 * size, 58 * size, 0.69);
+        shadow(q, px, y + 102 * size, 172 * size, 52 * size, 0.78 * (fresh ? contact : 1));
         q.globalCompositeOperation = 'source-over';
       }
-      center(q, 'iceScoop' + d.layers[i], px, py, w * size, (244 - i * 4) * size, bias * 0.46);
+      q.save();
+      if (!i && inset) {
+        q.translate(0, v.seat);
+        q.clip(seated[d.base]);
+        q.translate(0, -v.seat);
+      }
+      center(
+        q,
+        'iceScoop' + d.layers[i],
+        px,
+        py,
+        w * size * (1 + squash * 0.55),
+        (244 - i * 4) * size * (1 - squash),
+        bias * (i ? 0.34 : 0.16),
+      );
+      q.restore();
     }
     const top = v.balls[left - 1];
     const eatenEdge = top.y - 120 * top.size;
     const pieces = marks('ice', d, v);
     q.globalCompositeOperation = 'source-atop';
-    iceSyrup.draw(q, d, v, fx.time, !!fx.point);
+    dessertSyrup.draw(q, d, v, fx.time, !!fx.point);
     pieces.forEach(({ id, x, y }, i) => {
       if (id === 5) sprinkles(q, x, y, i + 374);
     });
@@ -14325,37 +14610,34 @@ const dessertArt = (() => {
       );
     }
     if (bites % 2) {
-      const y = top.y - 120;
+      const y = top.y - 120 * top.size;
       q.globalCompositeOperation = 'destination-out';
       q.fillStyle = '#000';
       q.beginPath();
       const side = clamp(fx.biteX ?? 0.65, -1, 1);
       q.moveTo(-215, y - 210);
       q.lineTo(215, y - 210);
-      q.lineTo(215, y + 145);
-      for (let x = 185; x > -175; x -= 51)
-        q.quadraticCurveTo(x + 5, y + 159 + x * side * 0.45, x - 25, y + 126 + x * side * 0.45);
+      q.lineTo(215, y + 131 * top.size);
+      for (let x = 190; x > -215; x -= 42)
+        q.quadraticCurveTo(
+          x + 4,
+          y + 142 * top.size + x * side * 0.38,
+          x - 20,
+          y + 102 * top.size + x * side * 0.38,
+        );
       q.closePath();
       q.fill();
       q.globalCompositeOperation = 'source-over';
     }
     p.drawImage(iceMask, -375 / 1.8, -400 / 1.8, 750 / 1.8, iceMask.height / 1.8);
-    if (d.base !== 0) {
-      // Put the front lip of the cup in front of the bottom scoop.
-      const w = d.base === 1 ? 305 : 324,
-        y = v.seat,
-        h = coneHeight[d.base];
-      p.save();
-      p.beginPath();
-      p.moveTo(-w / 2, y + 32);
-      p.quadraticCurveTo(0, y + (d.base === 1 ? 94 : 106), w / 2, y + 32);
-      p.lineTo(w / 2, y + h);
-      p.lineTo(-w / 2, y + h);
-      p.closePath();
-      p.clip();
-      center(p, dessertMenu.get('ice').bases[d.base][1], 0, y + h / 2, w, h);
-      p.restore();
-    }
+    // Seat the ice behind the near rim, in front of the far rim. A single
+    // mask also keeps sauce, sprinkles and bite marks inside the opening.
+    if (!inset) return;
+    p.save();
+    p.translate(0, v.seat);
+    p.clip(mouth[d.base]);
+    center(p, dessertMenu.get('ice').bases[d.base][1], 0, coneHeight[d.base] / 2, width, coneHeight[d.base]);
+    p.restore();
   }
   function basin(p, d, v, fx) {
     const { x, y, w, h } = v.basin;
@@ -14447,7 +14729,7 @@ const dessertArt = (() => {
       p.restore();
     }
   }
-  function cakeBody(p, d, fx, turn = 0) {
+  function cakeBody(p, d, fx, turn = 0, overhead = false) {
     for (const [i, id] of d.layers.entries()) {
       const y = (d.layers.length - i - 1) * 90;
       if (i) {
@@ -14476,6 +14758,28 @@ const dessertArt = (() => {
         center(p, 'cakeCap' + g.id, 0, 0, 522, 190);
         p.restore();
       }
+    if (d.coated && d.syrup?.length) {
+      p.save();
+      p.translate(0, -21);
+      if (overhead) p.scale(1, 1 / 3);
+      else {
+        // Clip to the back rim and sides, leaving room at the front for runs.
+        p.beginPath();
+        p.ellipse(0, 0, 250, 73, 0, Math.PI, tau);
+        p.lineTo(250, cakeDepth(d) + 100);
+        p.lineTo(-250, cakeDepth(d) + 100);
+        p.closePath();
+        p.clip();
+      }
+      dessertSyrup.draw(
+        p,
+        d,
+        { cake: true, overhead, turn, depth: cakeDepth(d) },
+        fx.time,
+        fx.glazing && !!fx.point,
+      );
+      p.restore();
+    }
     icingLines(p, d, turn);
   }
   function flame(p, x, y, t) {
@@ -14615,7 +14919,7 @@ const dessertArt = (() => {
     p.beginPath();
     p.ellipse(0, -21, 252, 72, 0, 0, tau);
     p.clip();
-    cakeBody(p, d, fx);
+    cakeBody(p, d, fx, 0, true);
     p.restore();
     for (const { id, x, point, w, h } of marks('cake', d, {})) {
       const y = point[1] * 216;
@@ -14645,6 +14949,7 @@ const dessertArt = (() => {
     }
   }
   function draw(p, kind, d, v, fx = {}) {
+    if (kind === 'ice' && fx.flight) v = landing(p.canvas, v, fx);
     p.save();
     p.translate(v.x, v.y);
     p.scale(v.scale, v.scale);
@@ -14662,11 +14967,51 @@ const dessertArt = (() => {
     }
     if (fx.point) {
       const [x, y] = position(kind, v, fx.point);
-      if (kind === 'ice') iceSyrup.nozzle(p, d.sauce, x, y, fx.size);
+      if (kind === 'ice') dessertSyrup.nozzle(p, d.sauce, x, y, fx.size);
+      else if (fx.glazing) dessertSyrup.nozzle(p, fx.bottle, x, y, fx.size);
       else center(p, d.stage === 1 ? 'cakeKnife' : 'cakeBag', x + 76, y - 83, 164, 173);
     }
     p.restore();
     if (v.basin) basin(p, d, v, fx);
+    if (fx.carry) {
+      const { x, y, w, h, tilt } = fx.carry;
+      center(p, 'iceScoop' + d.layers.at(-1), x, y, w, h, tilt);
+    }
+  }
+  function landing(canvas, v, fx) {
+    const f = fx.flight;
+    const elapsed = Math.max(0, fx.time - f.at);
+    const reach = f.fromTray ? 310 : 160;
+    const ease = (v) => v * v * (3 - 2 * v);
+    const t = clamp(elapsed / reach, 0, 1);
+    const camera = ease(t);
+    const scale = f.zoom * canvas.height * (1 - camera) + v.scale * camera;
+    const y = f.rim * canvas.height * (1 - camera) + (v.y + v.seat * v.scale) * camera - v.seat * scale;
+    const ball = v.balls.at(-1);
+    const n = v.balls.length - 1;
+    const lift = 86;
+    if (t < 1) {
+      const x0 = f.x * canvas.width,
+        y0 = f.y * canvas.height;
+      const x1 = v.x + ball.x * v.scale,
+        y1 = v.y + (ball.y - lift) * v.scale;
+      const w0 = f.width * canvas.width;
+      fx.carry = {
+        x: x0 + (x1 - x0) * camera + (f.fromTray ? 0.085 : 0.016) * canvas.width * Math.sin(t * Math.PI),
+        y: y0 + (y1 - y0) * (1 - (1 - t) ** 2),
+        w: w0 * (1 - camera) + (300 - n * 8) * ball.size * v.scale * camera,
+        h: w0 * 0.86 * (1 - camera) + (244 - n * 4) * ball.size * v.scale * camera,
+        tilt: f.tilt * (1 - camera) + ball.bias * (n ? 0.34 : 0.16) * camera,
+      };
+      fx.drop = -lift;
+    } else {
+      const fall = Math.min(1, (elapsed - reach) / 160);
+      fx.drop = -lift * (1 - fall * fall);
+      // The base stays in contact as soft ice compresses, then relaxes.
+      const settle = clamp((elapsed - reach - 160) / 170, 0, 1);
+      fx.squash = 0.092 * Math.sin(Math.PI * Math.sqrt(settle)) * (1 - settle);
+    }
+    return { ...v, y, scale };
   }
   function card(kind, d, poster = false) {
     const width = poster ? 1080 : 336,
@@ -14689,7 +15034,7 @@ const dessertArt = (() => {
     }
     return c;
   }
-  return { view, draw, relative, marks, card };
+  return { view, draw, relative, marks, card, visibleBottom };
 })();
 
 // All measurements and strokes use the cup as their reference, independent of
@@ -16370,8 +16715,10 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
         : phase() === 'press'
           ? '按住粉碗中心压实 · ' + percent(d.tamp)
           : job?.type === 'brew'
-            ? '萃取 ' + d.shot + ' ml · 18 ml 后松手停'
-            : '按住杯子接浓缩，松手停';
+            ? '萃取 ' + d.shot + ' ml · ' + (d.shot >= 18 ? '现在可以松手了' : '满 18 ml 后松手')
+            : d.shot
+              ? '已接 ' + d.shot + ' ml · 按住接着萃取'
+              : '按住接浓缩，满 18 ml 后松手';
   }
   function brew(want) {
     brewHint();
@@ -16401,10 +16748,14 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
   function prep(event, pt, button = false) {
     const type = phase();
     if (type === 'press' && !button && Math.hypot(...pt) > 0.94) return;
-    if (type === 'brew') d.shot = 0;
     begin(
       type,
-      { pt, button, from: type === 'press' ? d.tamp : d.grind, angle: Math.atan2(pt[1], pt[0]) },
+      {
+        pt,
+        button,
+        from: type === 'press' ? d.tamp : type === 'brew' ? d.shot : d.grind,
+        angle: Math.atan2(pt[1], pt[0]),
+      },
       event,
     );
     if (type === 'press') tone('pat');
@@ -16748,10 +17099,17 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     }
     if (e.type === 'pointerup') {
       if (job.type === 'milk') d.ml = Math.min(180, Math.max(job.from + 5, d.ml));
-      if (job.type === 'brew' && d.shot >= 18) return finishShot();
+      if (job.type === 'brew') {
+        measureShot(job, performance.now() - job.start);
+        if (d.shot >= 18) return finishShot();
+      }
       if (job.type === 'grind' && job.button) d.grind = Math.min(1, Math.max(d.grind, job.from + 0.2));
     }
     stop();
+  }
+  function measureShot(j, elapsed) {
+    const delay = j.from ? 48 : 200;
+    d.shot = Math.min(45, j.from + Math.max(0, Math.floor((elapsed - delay) / 41)));
   }
   function finishShot() {
     job = null;
@@ -16770,8 +17128,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     delete shop.dataset.busy;
     gameAudio.loop(null);
     if (j.type === 'brew') {
-      d.shot = 0;
-      toast('按住接到至少 18 ml，再松开');
+      if (d.shot < 18) toast(d.shot ? '再接 ' + (18 - d.shot) + ' ml 就够了' : '按住接到至少 18 ml，再松开');
     }
     if (j.type === 'ink') {
       const s = j.stroke;
@@ -16809,8 +17166,8 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
       brewHint();
       if (d.tamp >= 1) return stop();
     } else if (j.type === 'brew') {
-      d.shot = Math.min(45, Math.max(0, Math.floor((elapsed - 200) / 41)));
-      fx.shot = clamp(elapsed / 2050, 0, 1);
+      measureShot(j, elapsed);
+      fx.shot = clamp((elapsed + j.from * 41) / 2050, 0, 1);
       brewHint();
       if (d.shot === 45) return finishShot();
     } else if (j.type === 'milk' || j.type === 'fill') {
@@ -16869,7 +17226,7 @@ function makeCoffeeBar({ tip, row, button, choices, actionButton, save, change, 
     sipAt = sips ? performance.now() : 0;
     change(sips ? 'sip' : 'plate');
   }
-  const sipLabel = () => (sips === 4 ? '再来一杯' : '尝一口');
+  const sipLabel = () => (sips === 4 ? '再尝一轮' : '尝一口');
   const report = () =>
     sips === 4
       ? '喝完啦！完整的拉花还能收藏'
@@ -16968,11 +17325,20 @@ const dessert = (() => {
     fx = {},
     frame = 0,
     view;
-  let edits = [];
+  let edits = [],
+    sauceEdits = [];
+  const glazing = () => cake && d.stage === 2 && fx.tab === 3;
+  const trails = () => (cake ? d.syrup : d.paint);
+  function rememberSauce() {
+    // Trails are immutable after release, even while their drips settle.
+    sauceEdits.push(trails()?.slice() || []);
+    if (sauceEdits.length > 32) sauceEdits.shift();
+  }
   function resetTools() {
     tool = 0;
-    fx = { flavor: 0, amount: 0, grooves: [], size: 1, tab: 0 };
+    fx = { flavor: 0, amount: 0, grooves: [], size: 1, tab: 0, bottle: d.syrup?.at(-1)?.id ?? 0 };
     edits = [];
+    sauceEdits = [];
   }
   function remember() {
     edits.push(clone({ marks: d.marks, lines: d.lines || [] }));
@@ -17031,6 +17397,7 @@ const dessert = (() => {
     shop.style.setProperty('--counter', 'url("' + assets[k + 'Counter'] + '")');
     shop.querySelector('h1').innerHTML = '<span>' + m.name.slice(0, 2) + '</span>' + m.name.slice(2);
     resetTools();
+    if (cake && d.stage === 2 && d.syrupMode === true) fx.tab = 3;
     render();
     resize();
   }
@@ -17047,10 +17414,17 @@ const dessert = (() => {
     save();
     render();
   }
-  function go(step) {
+  function go(step, sauce = false) {
     stopGesture();
     resetTools();
     d.stage = step;
+    if (cake) {
+      delete d.syrupMode;
+      if (step === 2 && sauce) {
+        fx.tab = 3;
+        d.syrupMode = true;
+      }
+    }
     if (coffee) bar.stage();
     const score = step === 3 ? R.grade(kind, d) : null;
     if (score?.stars === 3 && !mastered(player, kind, d.order))
@@ -17104,7 +17478,7 @@ const dessert = (() => {
         ? [
             '挑好夹心，再叠几层蛋糕',
             '轻轻抹开，直到铺满表面',
-            '滑动挤花，插上蜡烛能许愿',
+            glazing() ? '沿边挤酱，松手看它流下来' : '淋酱、裱花，插上蜡烛许愿',
             '给喜欢的人切一块吧！',
           ]
         : [
@@ -17151,7 +17525,7 @@ const dessert = (() => {
     return block;
   }
   function choices(type, items, cols, selected, fn, preferred = [], offset = 0) {
-    const group = row('dessert-choices ' + type);
+    const group = row('dessert-choices ' + (type === 'syrup' ? 'syrup-bottles' : type));
     group.style.setProperty('--columns', cols);
     for (const [i, [label, key]] of items.entries()) {
       const id = i + offset;
@@ -17163,7 +17537,11 @@ const dessert = (() => {
         group,
         { [type]: id },
       );
-      b.innerHTML = picture(!cake && type === 'glaze' ? 'syrup' + id : key) + '<span>' + label + '</span>';
+      b.innerHTML =
+        picture((!cake && type === 'glaze') || type === 'syrup' ? 'syrup' + id : key) +
+        '<span>' +
+        label +
+        '</span>';
       if (selected != null) b.setAttribute('aria-pressed', id === selected);
       if (preferred.includes(id)) b.classList.add('requested');
       if (type === 'layer') {
@@ -17193,11 +17571,19 @@ const dessert = (() => {
     }
     d.layers.push(id);
     delete fx.gap;
-    fx.fall = performance.now();
+    if (cake) fx.fall = performance.now();
     change(cake ? 'pat' : 'rice');
   }
   function undo() {
+    if (glazing() || (!cake && d.stage === 1)) {
+      const list = sauceEdits.pop() ?? trails()?.slice(0, -1) ?? [];
+      if (cake) d.syrup = list;
+      else d.paint = list;
+      return change('undo');
+    }
     if (d.stage === 0) {
+      delete fx.fall;
+      delete fx.flight;
       if (!cake && fx.amount) {
         fx.amount = 0;
         fx.pick = null;
@@ -17376,69 +17762,124 @@ const dessert = (() => {
     tip.textContent = pos.top && fx.amount >= 0.4 ? '松开，放上冰淇淋！' : scoopTip();
     request();
   }
-  function land(x) {
+  function land(x, fromTray = true) {
     const size = +(0.64 + (0.55 * (fx.amount - 0.4)) / 1.7).toFixed(3);
+    if (!reduced && view.basin && fx.pick) {
+      const b = view.basin;
+      const dose = clamp(fx.amount / 2.1, 0, 1);
+      fx.flight = {
+        at: performance.now(),
+        fromTray,
+        x: (b.x + (fx.pick.x * b.w) / 2) / canvas.width,
+        y: (b.y + (fx.pick.y / 2 - 13 / 240) * b.h) / canvas.height,
+        width: (((b.w * 132) / 420) * Math.sqrt(dose)) / canvas.width,
+        tilt: (fx.pick.mirror ? 1 : -1) * dose * 0.36,
+        rim: (view.y + view.seat * view.scale) / canvas.height,
+        zoom: view.scale / canvas.height,
+      };
+    }
     addLayer(fx.flavor, [+clamp(x * 0.32, -0.21, 0.21).toFixed(3), size]);
   }
   function drizzle() {
-    if (d.paint.length >= 24) return toast('甜酱够多啦，先撤回一笔吧');
+    const list = cake ? (d.syrup ??= []) : d.paint;
+    if (list.length >= 24) return toast('甜酱够多啦，先撤回一笔吧');
     const points = [];
     const n = d.layers.length * 2 + 1;
-    const dir = d.paint.length % 2 ? 1 : -1;
-    for (let i = 0; i <= n * 12; i++) {
-      const t = i / (n * 12);
-      points.push([+(Math.cos(t * n * Math.PI) * 0.74 * dir).toFixed(3), +(0.1 + 0.76 * t).toFixed(3)]);
+    const dir = list.length % 2 ? 1 : -1;
+    if (cake) {
+      const radius = list.length % 2 ? 0.71 : 0.95;
+      for (let i = 0; i <= 96; i++) {
+        const t = (tau * i) / 96,
+          r = radius + 0.024 * Math.cos(10 * t);
+        points.push([+(r * Math.cos(t)).toFixed(3), +(r * Math.sin(t)).toFixed(3)]);
+      }
+    } else {
+      // Follow the exposed width of each scoop. The lower part of a small
+      // scoop can be well below the rim, especially in a sundae cup.
+      updateView();
+      const top = view.balls.at(-1).size * 43;
+      const bottom = Math.min(view.height - 51 * view.balls[0].size, view.seat + 8);
+      for (let i = 0; i <= n * 15; i++) {
+        const t = i / (n * 15);
+        const y = top + (bottom - top) * t;
+        const ball = view.balls.reduce((a, b) =>
+          Math.abs(y - a.y) / a.size < Math.abs(y - b.y) / b.size ? a : b,
+        );
+        const width = 0.7 * ball.size * Math.sqrt(Math.max(0, 1 - ((y - ball.y) / (120 * ball.size)) ** 2));
+        const x = ball.bias + width * Math.cos(t * n * Math.PI) * dir;
+        points.push([+x.toFixed(3), +(y / view.height).toFixed(3)]);
+      }
     }
-    const g = { id: d.sauce, points, size: fx.size };
-    d.paint.push(g);
+    const g = { id: cake ? fx.bottle : d.sauce, points, size: fx.size };
+    rememberSauce();
+    list.push(g);
     if (!reduced) {
       const start = performance.now();
-      points.forEach((_, i) => iceSyrup.add(g, start - (points.length - i) * 6));
+      points.forEach((_, i) => dessertSyrup.add(g, start - (points.length - i) * 6));
     }
     change('sauce');
   }
-  function icingPanel(want) {
-    tip.textContent = cake ? '在蛋糕上滑动抹奶油' : '按住挤酱，慢淋厚、快划细';
+  function syrupTools() {
+    tip.textContent = cake ? '按住挤酱 · 靠近前沿会往下流' : '按住挤酱，慢淋厚、快划细';
+    const bottles = dessertMenu.get('ice').sauces;
     choices(
-      'glaze',
-      m.sauces,
-      m.sauces.length,
-      d.sauce,
-      (i) => {
-        d.sauce = i;
+      cake ? 'syrup' : 'glaze',
+      bottles,
+      4,
+      cake ? fx.bottle : d.sauce,
+      (id) => {
+        if (cake) fx.bottle = id;
+        else d.sauce = id;
         change();
       },
-      want ? [want.sauce] : [],
+      !cake && order() ? [order().sauce] : [],
     );
-    const tools = row();
+    const tools = row('dessert-row garnish-tools');
+    if (!cake) sizeButton(tools, '酱');
+    button(tools, 'auto', cake ? '绕圈淋酱' : '自动淋酱', drizzle);
+    button(tools, 'clear', '清空甜酱', () => {
+      rememberSauce();
+      if (cake) d.syrup = [];
+      else d.paint = [];
+      change('undo');
+    }).disabled = !trails()?.length;
+  }
+  function icingPanel(want) {
     if (cake) {
+      tip.textContent = '在蛋糕上滑动抹奶油';
+      choices(
+        'glaze',
+        m.sauces,
+        m.sauces.length,
+        d.sauce,
+        (i) => {
+          d.sauce = i;
+          change();
+        },
+        want ? [want.sauce] : [],
+      );
+      const tools = row();
       tools.innerHTML =
         '<progress id="dessert-progress" max="100" aria-label="抹面进度"></progress><output id="dessert-percent"></output>';
-      button(tools, 'auto', '一键抹匀', () => {
-        d.coated = true;
-        d.frost = d.sauce;
-        d.completedAt = d.paint.length;
-        change('pat');
-      });
+      if (d.coated) button(tools, 'drizzle', '去淋酱', () => go(2, true));
+      else
+        button(tools, 'auto', '一键抹匀', () => {
+          d.coated = true;
+          d.frost = d.sauce;
+          d.completedAt = d.paint.length;
+          change('pat');
+        });
       updateCoverage();
-    } else {
-      sizeButton(tools, '酱');
-      button(tools, 'auto', '自动淋酱', drizzle);
-      button(tools, 'clear', '清空甜酱', () => {
-        d.paint = [];
-        change('undo');
-      }).disabled = !d.paint.length;
-    }
+    } else syrupTools();
     actionButton('back', '上一步', () => go(0));
-    actionButton('undo', '撤回', undo).disabled = !d.paint.length && !d.coated;
+    actionButton('undo', '撤回', undo).disabled = !d.paint.length && !d.coated && !sauceEdits.length;
     actionButton('next', cake ? '去裱花' : '加点料', () => go(2), true).disabled = cake && !d.coated;
   }
   function updateCoverage() {
     const n = R.coverage(d);
     $('dessert-progress').value = n;
     $('dessert-percent').textContent = n + '%';
-    $('dessert-auto').disabled = d.coated;
-    if (d.coated) tip.textContent = '已抹匀，换颜色还能局部上色';
+    if (d.coated) tip.textContent = '已抹匀 · 可换色补画或去淋酱';
   }
   function place(id, points) {
     if (countMarks() + points.length > 48) return toast('装饰快放满啦，先撤回一些吧');
@@ -17491,17 +17932,23 @@ const dessert = (() => {
   function decoratePanel(want) {
     const start = fx.tab === 1 ? (cake ? 8 : 6) : 0;
     const tabs = row('dessert-row garnish-tabs');
-    const names = cake ? ['奶油水果', '更多装饰', '写字'] : ['经典', '更多装饰'];
-    for (const [i, text] of names.entries()) {
+    const names = cake ? ['裱花', '装饰', '写字', '淋酱'] : ['经典', '更多装饰'];
+    for (const i of cake ? [0, 3, 1, 2] : [0, 1]) {
+      const text = names[i];
       button(tabs, 'tab-' + i, text, () => {
         fx.tab = i;
+        if (cake) {
+          if (i === 3) d.syrupMode = true;
+          else delete d.syrupMode;
+        }
         fx.erase = false;
         tool = i === 1 ? (cake ? 8 : 6) : 0;
         change();
       }).setAttribute('aria-pressed', fx.tab === i);
     }
     sizeButton(tabs);
-    if (fx.tab === 2) {
+    if (glazing()) syrupTools();
+    else if (fx.tab === 2) {
       tip.textContent = '选好颜色，在蛋糕上写字或画线';
       choices('ink', m.sauces, 3, tool, (id) => {
         tool = id;
@@ -17548,7 +17995,9 @@ const dessert = (() => {
       }).setAttribute('aria-pressed', !!fx.erase);
     }
     actionButton('back', '上一步', () => go(1));
-    actionButton('undo', '撤回', undo).disabled = !d.marks.length && !edits.length && !d.lines?.length;
+    actionButton('undo', '撤回', undo).disabled = glazing()
+      ? !d.syrup?.length && !sauceEdits.length
+      : !d.marks.length && !edits.length && !d.lines?.length;
     actionButton('next', '做好了', () => go(3), true);
   }
   function taste() {
@@ -17668,18 +18117,27 @@ const dessert = (() => {
     return cake && d.stage === 2 && fx.tab === 0 && tool < 3;
   }
   function updateView() {
-    view = A.view(kind, d, canvas.width, canvas.height, cake && d.stage === 2 && (fx.tab === 2 || piping()));
+    view = A.view(
+      kind,
+      d,
+      canvas.width,
+      canvas.height,
+      cake && d.stage === 2 && (fx.tab === 2 || piping()),
+      glazing(),
+    );
   }
   function resize() {
     if (shop.hidden) return;
     const r = canvas.getBoundingClientRect();
     if (!r.width || !r.height) return;
     const pixel = Math.min(3, devicePixelRatio || 1, 1800 / Math.max(r.width, r.height));
-    canvas.width = Math.round(r.width * pixel);
-    canvas.height = Math.round(r.height * pixel);
-    // A touch can arrive after the canvas resizes but before the next paint.
-    updateView();
-    request();
+    if (resizeSurface(canvas, r.width * pixel, r.height * pixel)) {
+      cancelAnimationFrame(frame);
+      draw(performance.now());
+    } else {
+      updateView();
+      request();
+    }
   }
   function request() {
     if (!frame && !shop.hidden && !document.hidden) frame = requestAnimationFrame(draw);
@@ -17700,8 +18158,8 @@ const dessert = (() => {
       tip.textContent = scoopTip();
       if (fx.amount < 2.1) request();
     }
-    if (!cake && gesture?.type === 'paint' && gesture.hit) {
-      iceSyrup.pool(gesture.group, time);
+    if (gesture?.type === 'syrup' && gesture.hit) {
+      dessertSyrup.pool(gesture.group, time);
       if (gesture.group.pool < 1) request();
     }
     if (gesture?.type === 'stamp' && gesture.group.doses && gesture.group.points.length) {
@@ -17709,8 +18167,12 @@ const dessert = (() => {
       const growing = pump(g, time);
       if (growing) request();
     }
-    if (!cake && !reduced && d.paint.some((g) => iceSyrup.wet(g, time))) request();
-    const effects = { ...fx, time: reduced ? undefined : time, point: gesture?.cursor };
+    if (!reduced && trails()?.some((g) => dessertSyrup.wet(g, time))) request();
+    if (fx.flight) {
+      if (time - fx.flight.at < (fx.flight.fromTray ? 640 : 490)) request();
+      else delete fx.flight;
+    }
+    const effects = { ...fx, glazing: glazing(), time: reduced ? undefined : time, point: gesture?.cursor };
     if (!reduced && fx.fall && d.stage === 0) {
       const t = clamp((time - fx.fall) / 420, 0, 1);
       if (t < 1) {
@@ -17745,6 +18207,7 @@ const dessert = (() => {
   function onFood([x, y]) {
     if (cake) return Math.hypot(x, y) <= 1.16;
     if (y < 0 || y > 1.05 || Math.abs(x) > 1.22) return false;
+    if (y * view.height > A.visibleBottom(d, view, x * 145) + 3) return false;
     return iceDistance(x, y).r <= 1.05;
   }
   function iceDistance(x, y) {
@@ -17759,7 +18222,10 @@ const dessert = (() => {
   function snap([x, y]) {
     const { u, v, r } = cake ? { u: 0, v: 0, r: Math.hypot(x, y) } : iceDistance(x, y);
     const ratio = Math.max(1, r / (cake ? 0.935 : 0.82));
-    return [+(u + (x - u) / ratio).toFixed(3), +(v + (y - v) / ratio).toFixed(3)];
+    const sx = u + (x - u) / ratio,
+      sy = v + (y - v) / ratio;
+    const bottom = cake ? 1 : (A.visibleBottom(d, view, sx * 145) - 20) / view.height;
+    return [+sx.toFixed(3), +Math.min(sy, bottom).toFixed(3)];
   }
   function startGesture(e, data) {
     if (gesture || !e.isPrimary || e.button !== 0 || shop.hidden || popup.open || !view) return false;
@@ -17853,7 +18319,6 @@ const dessert = (() => {
   }
   function stroke(point) {
     const g = gesture;
-    if (!cake && g.type === 'paint' && g.group.points.length === 180) iceSyrup.makeRoom(g.group);
     const pts = g.group.points,
       last = pts.at(-1);
     if (g.type === 'move') {
@@ -17867,23 +18332,37 @@ const dessert = (() => {
       if (last && Math.hypot(pt[0] - last[0], (pt[1] - last[1]) * 0.32) < 0.012) return;
       pts.push(pt);
       g.cursor = pt;
+    } else if (g.type === 'syrup') {
+      let [x, y] = point;
+      if (cake) {
+        // Drawing along the front wall feeds the corresponding lip, not a
+        // diagonal towards the centre. The rim stays easy to reach on phones.
+        if (!last && !onFood(point) && !(y > 0 && Math.abs(x) < 1.06)) return;
+        x = clamp(x, -0.99, 0.99);
+        const edge = Math.sqrt(1 - x * x);
+        y = +clamp(y, -edge, edge).toFixed(4);
+      } else if (!last && !onFood(point)) return;
+      const distance = last
+        ? Math.hypot((x - last[0]) * (cake ? 250 : 145), (y - last[1]) * (cake ? 150 : view.height))
+        : 0;
+      if (last && distance < 4) return;
+      if (pts.length === 180) dessertSyrup.makeRoom(g.group);
+      const now = performance.now();
+      const speed = distance / Math.max(6, now - (g.restAt ?? now));
+      const target = 0.53 + 0.71 / (1 + speed * 2.1);
+      g.rate = last ? g.rate * 0.62 + target * 0.38 : 0.94;
+      g.group.pool = 0;
+      g.group.flow.push(+g.rate.toFixed(3));
+      dessertSyrup.add(g.group, now);
+      g.group.points.push([x, y]);
+      g.hit = true;
+      g.cursor = [x, y];
+      g.restAt = now;
     } else if (g.type === 'paint') {
       const [x, y] = point;
-      const distance = last
-        ? Math.hypot((x - last[0]) * (cake ? 250 : 145), (y - last[1]) * (cake ? 72 : view.height))
-        : 0;
+      const distance = last ? Math.hypot((x - last[0]) * 250, (y - last[1]) * 72) : 0;
       if ((last && distance < 4) || pts.length >= 180) return;
-      if (!cake) {
-        const now = performance.now();
-        if (!last && !onFood(point)) return;
-        const speed = distance / Math.max(6, now - (g.restAt ?? now));
-        const target = 0.53 + 0.71 / (1 + speed * 2.1);
-        g.rate = last ? g.rate * 0.62 + target * 0.38 : 0.94;
-        g.group.pool = 0;
-        g.group.flow.push(+g.rate.toFixed(3));
-        iceSyrup.add(g.group, now);
-      }
-      const steps = cake ? Math.max(1, Math.ceil(distance / 19)) : 1;
+      const steps = Math.max(1, Math.ceil(distance / 19));
       for (let i = 1; i <= steps && pts.length < 180; i++) {
         const next =
           i === steps
@@ -17892,13 +18371,14 @@ const dessert = (() => {
                 +(last[0] + ((x - last[0]) * i) / steps).toFixed(3),
                 +(last[1] + ((y - last[1]) * i) / steps).toFixed(3),
               ];
-        if (onFood(next) || (!cake && pts.length)) pts.push(next);
-        if (onFood(next)) g.hit = true;
+        if (onFood(next)) {
+          pts.push(next);
+          g.hit = true;
+        }
       }
       if (!pts.length) return;
       g.cursor = point;
-      g.restAt = performance.now();
-      if (cake) updateCoverage();
+      updateCoverage();
     } else {
       if (!onFood(point)) return;
       const pos = snap(point);
@@ -17925,13 +18405,20 @@ const dessert = (() => {
       return;
     }
     const pt = pointAt(e);
-    if (d.stage === 1) {
+    if (glazing() || (d.stage === 1 && !cake)) {
+      if (trails()?.length >= 24) return toast('甜酱够多啦，先撤回一笔');
+      const group = { id: cake ? fx.bottle : d.sauce, points: [], size: fx.size, flow: [] };
+      if (!startGesture(e, { type: 'syrup', group })) return;
+      rememberSauce();
+      if (cake) d.syrup ??= [];
+      trails().push(group);
+      tone('sauce');
+    } else if (d.stage === 1) {
       if (d.paint.length >= 24) return toast('先撤回一笔再画吧');
       const group = { id: d.sauce, points: [], size: fx.size };
-      if (!cake) group.flow = [];
       if (!startGesture(e, { type: 'paint', group })) return;
       d.paint.push(group);
-      tone(cake ? 'pat' : 'sauce');
+      tone('pat');
     } else if (cake && fx.tab === 2) {
       if (!onFood(pt)) return;
       d.lines ??= [];
@@ -18000,7 +18487,10 @@ const dessert = (() => {
     if (g.type === 'dig') {
       if (event?.type === 'pointerup') {
         const pos = basinPoint(event);
-        if (pos.top && fx.amount >= 0.4) return land(pos.x);
+        if (pos.top && fx.amount >= 0.4) {
+          fx.pick = { ...pos, amount: fx.amount, mirror: g.mirror };
+          return land(pos.x, false);
+        }
       }
       fx.pick = fx.amount ? { x: 0, y: 0, amount: fx.amount } : null;
       render();
@@ -18018,10 +18508,15 @@ const dessert = (() => {
       d.lines.pop();
     }
 
+    if (g.type === 'syrup') {
+      if (!g.hit) {
+        trails().pop();
+        sauceEdits.pop();
+      } else dessertSyrup.pool(g.group, performance.now());
+    }
     if (g.type === 'paint') {
       if (!g.hit) d.paint.pop();
-      else if (!cake) iceSyrup.pool(g.group, performance.now());
-      else if (cake && !d.coated && R.coverage(d) === 100) {
+      else if (!d.coated && R.coverage(d) === 100) {
         d.coated = true;
         d.frost = d.sauce;
         d.completedAt = d.paint.length;
@@ -18164,7 +18659,7 @@ const dessert = (() => {
               [
                 'sauce',
                 '抹上奶油',
-                '选不同颜色，来回抹出拼色。抹匀后还能换色补画，接单时留意客人指定的奶油。',
+                '来回抹匀奶油，换色能补画。点「去淋酱」挤甜酱，慢拖淋厚，贴近边缘会流下来。裱花时也能切回「淋酱」，甜酱不影响评分。',
               ],
               [
                 'flower',
@@ -18220,6 +18715,7 @@ const dessert = (() => {
       d.marks.length,
       countMarks(),
       d.lines?.length,
+      d.syrup?.length,
       tool,
       fx.tab,
       fx.erase,
@@ -18262,6 +18758,16 @@ const dessert = (() => {
         [x + half, y - 0.08],
         [x - half, y + 0.078],
         [x + half, y + 0.026],
+      ]);
+    }
+    if (glazing()) {
+      if (d.syrup?.length) return button('tab-0', '可换酱继续画，或点这里裱花');
+      const edge = (view.y + 48 * view.scale) / canvas.height;
+      const span = (145 * view.scale) / canvas.width;
+      return path('沿蛋糕前沿慢慢挤，松手看它往下流', [
+        [x - span, edge - 0.03],
+        [x, edge],
+        [x + span, edge - 0.03],
       ]);
     }
     if (fx.erase && fx.tab !== 2) return button('erase', '点装饰可以移除，再点这里结束移除');
@@ -18309,6 +18815,7 @@ const dessert = (() => {
             if (e.type === 'pointerup' && bar.busy() && view) bar.move(e, pointAt(e));
             bar.up(e);
           } else if (gesture?.pointer === e.pointerId) {
+            if (e.type === 'pointerup' && gesture.type === 'dig') scrape(e);
             if (e.type === 'pointerup' && gesture.group) {
               gesture.cx = e.clientX;
               gesture.cy = e.clientY;
@@ -18688,6 +19195,8 @@ const chocoGrid = (() => {
     return {
       id: index(raw?.id, friends.length),
       flavor: index(raw?.flavor, flavors.length),
+      // A partly cut bar keeps its flavour when another bar is selected.
+      palette: friends.map((_, i) => index(raw?.palette?.[i], flavors.length, null)),
       cuts,
       // Replaying an unlocked picture doesn't remove it from the book.
       unlocked: friends.map((_, i) =>
@@ -19136,10 +19645,14 @@ const choco = (() => {
     if (!warned) {
       const other = load();
       for (const [id, flavor] of other.unlocked.entries()) {
-        if (id !== data.id) data.cuts[id] = other.cuts[id];
+        if (id !== data.id) {
+          data.cuts[id] = other.cuts[id];
+          data.palette[id] = other.palette[id];
+        }
         if (id !== data.id || data.unlocked[id] === null) data.unlocked[id] = flavor;
       }
     }
+    data.palette[data.id] = data.flavor;
     const ok = store('choco', data);
     if (!warned && !ok) toast('存储空间不足，藏画仅在本页保留');
     warned = !ok;
@@ -19311,6 +19824,7 @@ const choco = (() => {
   function choose(id, retry = false) {
     release();
     data.id = id;
+    data.flavor = data.palette[id] ?? data.unlocked[id] ?? data.flavor;
     if (retry) data.cuts[id] = 0;
     if (full()) data.flavor = data.unlocked[id];
     persist();
@@ -19386,7 +19900,7 @@ const choco = (() => {
     grid.style.setProperty('--friends', 'url("' + assets.chocoFriends + '")');
     friends.forEach((name, i) => {
       const open = data.unlocked[i] !== null;
-      const label = open ? name : data.cuts[i] ? '继续切 · ' + number(i) : '藏画 ' + number(i);
+      const label = open ? name : data.cuts[i] ? '已切 ' + data.cuts[i] + ' 刀' : '藏画 ' + number(i);
       const b = smallButton(label, () => (open ? view(i, book) : choose(i)), grid, { picture: i });
       b.setAttribute('aria-current', data.id === i);
       const pic = document.createElement('i');
@@ -19394,7 +19908,7 @@ const choco = (() => {
       if (open) pic.style.setProperty('--at', (i % 3) * 50 + '% ' + Math.floor(i / 3) * 50 + '%');
       else {
         pic.className = 'covered';
-        pic.textContent = '?';
+        pic.textContent = data.cuts[i] ? number(i) : '?';
       }
       b.prepend(pic);
     });
@@ -29209,6 +29723,9 @@ class SquishyChefEngine {
     const w = rect.width,
       h = rect.height,
       b = WORLD.board;
+    // A pointer sampled before a rotation uses the old projection. Joining
+    // it to the first new coordinate could slash a dish across the board.
+    if (this.pointers.size && (Math.abs(this.viewW-w)>1 || Math.abs(this.viewH-h)>1)) this.clearInput();
     const dpr = Math.min(window.devicePixelRatio || 1, 2.5, 1730 / Math.max(w, h));
     this.viewW = w;
     this.viewH = h;
