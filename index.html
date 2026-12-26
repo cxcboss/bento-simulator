@@ -10262,7 +10262,7 @@ const florist = (() => {
   }
   let draft = load(),
     bookList = gallery(),
-    design = draft || sample(1);
+    design = draft || sample(0);
   let category = 0,
     page = 0,
     selected = -1,
@@ -10270,8 +10270,12 @@ const florist = (() => {
     drag = null,
     undo = [],
     redo = [],
-    motion = null,
+    fallen = null,
+    outline = false,
     frame = 0;
+  // The draft always stores the finished arrangement, even during a rapid series of taps.
+  const arrivals = new Map();
+  const seat = 455, settle = 1050;
   const pick = () => design.stems[selected];
   const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_';
   function encode(d) {
@@ -10315,13 +10319,15 @@ const florist = (() => {
     const lip = d.vase === 8 ? 0.206 : d.vase === 6 ? 0.116 : 0.047;
     return { img, w, h, x: 500 + dx - w * 0.5, y: 934 - h, mouth: 934 - h + h * lip };
   }
-  function branch(s, v) {
-    const x = 500 + clamp((s.x - 500) * 0.075, -25, 25),
-      y = v.mouth + 8;
+  function branch(s, v, pose) {
+    const x = 500 + clamp((s.x - 500) * 0.075, -25, 25) + (pose?.dx || 0),
+      y = v.mouth + 8 + (pose?.dy || 0);
+    const headX = pose?.x ?? s.x, headY = pose?.y ?? s.y;
     const img = art['bloom' + s.id];
     const spray = s.id >= 32;
     const turn =
-      Math.atan2(s.x - x, Math.max(64, y - s.y)) * (spray ? 0.87 : 0.54) + (s.angle * Math.PI) / 180;
+      Math.atan2(headX - x, Math.max(64, y - headY)) * (spray ? 0.87 : 0.54) +
+      (s.angle * Math.PI) / 180 + (pose?.tilt || 0);
     const extent =
       ((spray
         ? 276
@@ -10332,20 +10338,20 @@ const florist = (() => {
             : 185) *
         s.size) /
       100;
-    const ratio = extent / Math.max(img.width, img.height),
+    const ratio = (extent * (pose?.scale ?? 1)) / Math.max(img.width, img.height),
       w = img.width * ratio,
       h = img.height * ratio;
     const attach = spray ? h * 0.45 : 0;
-    const endX = s.x - Math.sin(turn) * attach,
-      endY = s.y + Math.cos(turn) * attach;
-    const cx = x + (endX - x) * 0.42 + Math.sin(s.id + 1) * 23,
+    const endX = headX - Math.sin(turn) * attach,
+      endY = headY + Math.cos(turn) * attach;
+    const cx = x + (endX - x) * 0.42 + Math.sin(s.id + 1) * 23 + (pose?.bend || 0),
       cy = (y + endY) * 0.5;
     const point = (t) => [x * (1 - t) ** 2 + 2 * t * (1 - t) * cx + t * t * endX, y + (endY - y) * t];
     const leaves = [0.32, 0.59].map((t, i) => {
       const [u, z] = point(t);
       const sign = (i ? 1 : -1) * (s.id % 2 ? -1 : 1),
-        a = sign * (0.85 + 0.13 * (s.id % 4)) + turn * 0.45;
-      const size = clamp(Math.hypot(x - endX, y - endY) * 0.39, 61, 137);
+        a = sign * (0.85 + 0.13 * (s.id % 4) + (pose?.flutter || 0) * (i ? 1 : 0.8)) + turn * 0.45;
+      const size = clamp(Math.hypot(x - endX, y - endY) * 0.39, 61, 137) * (pose?.scale ?? 1);
       return {
         x: u,
         y: z,
@@ -10356,7 +10362,106 @@ const florist = (() => {
         v: z - Math.cos(a) * size * 0.58,
       };
     });
-    return { s, x, y, cx, cy, endX, endY, img, turn, w, h, extent, leaves, point };
+    return { s, x, y, headX, headY, cx, cy, endX, endY, img, turn, w, h, extent, leaves, point, pose };
+  }
+  const smooth = (n) => {
+    const t = clamp(n, 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  function poseFor(s, now, top) {
+    const m = arrivals.get(s);
+    if (!m) {
+      if (!arrivals.size || drag || cutting || outline) return;
+      // Nearby stalks part slightly as a new stem slips between them.
+      let lean = 0;
+      for (const [other, a] of arrivals) {
+        const t = now - a.time - seat + 55;
+        if (t < 0 || t > 500) continue;
+        const range = Math.hypot(other.x - s.x, other.y - s.y);
+        lean += (Math.sign(s.x - other.x) || a.side) * Math.max(0, 1 - range / 500)
+          * Math.sin(t / 58) * (1 - t / 500) ** 2;
+      }
+      if (!lean) return;
+      const offset = clamp(lean * 25, -18, 18);
+      return { x: s.x + offset, y: s.y, tilt: offset / 220, bend: -offset / 4 };
+    }
+    const ms = now - m.time;
+    // Carry the whole cut stem over the rim, slide it in, then let the bloom
+    // and leaves follow through on different springs. The tip stays in the neck.
+    const carry = 1 - (1 - clamp(ms / 275, 0, 1)) ** 3;
+    const lift = 1 - smooth((ms - 242) / (seat - 242));
+    const drift = (1 - carry) * m.side;
+    const fall = Math.sin(Math.PI * clamp((ms - 242) / (seat - 242), 0, 1));
+    const t = Math.max(0, ms - seat);
+    const decay = Math.exp(-t / 166) * (1 - smooth((t - 420) / 175));
+    const dip = Math.cos(t / 34) * decay * smooth((ms - 380) / 75);
+    const sway = Math.sin(t / 53) * decay * m.side;
+    const crown = Math.max(top + (s.id >= 32 ? 139 : 111), s.y - 170);
+    const spread = (s.x - 500) * 0.24;
+    return {
+      ms,
+      dx: drift * 248,
+      dy: -148 * lift + 45 * (1 - carry),
+      x: s.x - spread * lift + drift * (251 - m.side * spread * 2) + m.side * 24 * fall + sway * 30,
+      y: s.y + (crown - s.y) * lift + (1 - carry) * 148 + dip * 15,
+      scale: 1 - 0.42 * (1 - carry) + 0.04 * lift - dip * 0.045,
+      tilt: -0.27 * drift + m.side * 0.12 * fall + 0.17 * sway,
+      bend: drift * 22 - m.side * 21 * fall - sway * 17,
+      flutter: 0.26 * fall - 0.22 * dip + decay * Math.sin(t / 27) * 0.17,
+      alpha: smooth(ms / 77),
+    };
+  }
+  function landing(p, b, v) {
+    const ms = b.pose.ms - seat;
+    if (ms < -85) return;
+    p.save();
+    // A low ripple and a few droplets just inside the lip.
+    const t = clamp((ms + 85) / 360, 0, 1);
+    if (t < 1) {
+      p.globalAlpha = 1 - t;
+      p.lineWidth = 4;
+      p.strokeStyle = '#fffbe5';
+      p.beginPath();
+      p.ellipse(b.x, v.mouth, 8 + 52 * t, 2 + t * 6, 0, 0, tau);
+      p.stroke();
+      for (const i of [-1, 1, 2]) {
+        const rise = i === 1 ? 52 : i === 2 ? 25 : 37;
+        p.fillStyle = '#b3ede7';
+        p.beginPath();
+        p.arc(b.x + Math.sign(i) * (12 + (62 - rise / 2) * t), v.mouth - 4 * rise * t * (1 - t), 6 - 3 * t, 0, tau);
+        p.fill();
+        p.lineWidth = 2;
+        p.stroke();
+      }
+    }
+    for (let i = 0; i < 5; i++) {
+      const u = (ms - 24 * i) / 490;
+      if (u <= 0 || u >= 1) continue;
+      const a = i * 2.4 + b.s.id * 0.43;
+      const r = b.extent * (0.39 + 0.42 * (1 - (1 - u) ** 3));
+      const x = b.headX + Math.cos(a) * r, y = b.headY + Math.sin(a) * r - 36 * u;
+      p.save();
+      p.globalAlpha = Math.sin(u * Math.PI);
+      p.translate(x, y);
+      p.rotate(a + u * 0.7);
+      p.fillStyle = i % 2 ? '#fffce4' : '#ffe390';
+      p.strokeStyle = '#fffdf3';
+      p.lineWidth = 2.8;
+      p.beginPath();
+      if (i % 2) p.arc(0, 0, 5, 0, tau);
+      else {
+        const k = 15 * Math.sin(u * Math.PI);
+        p.moveTo(k, 0);
+        for (let j = 0; j < 4; j++) {
+          p.rotate(Math.PI / 2);
+          p.quadraticCurveTo(0, 0, k, 0);
+        }
+      }
+      p.fill();
+      p.stroke();
+      p.restore();
+    }
+    p.restore();
   }
   function leaf(p, l, id) {
     p.save();
@@ -10421,14 +10526,33 @@ const florist = (() => {
     p.fillRect(-v.w, -v.w, 2 * v.w, 2 * v.w);
     p.restore();
     const now = performance.now(),
-      t = live && motion && !reduced ? clamp((now - motion.time) / 410, 0, 1) : 1;
-    const branches = d.stems.map((s) => branch(s, v));
+      t = live && fallen && !reduced ? clamp((now - fallen.time) / 410, 0, 1) : 1;
+    if (live) {
+      if (t === 1) fallen = null;
+      for (const [s, m] of arrivals) {
+        const ms = now - m.time;
+        if (reduced || ms >= settle) arrivals.delete(s);
+        else if (!m.sound && ms >= seat - 48) {
+          m.sound = true;
+          if (ms < seat + 100 && !popup.open) {
+            tone('put', 0.55, 0.96);
+            tone('drip', 0.65, 1 + (s.id % 5) * 0.043);
+          }
+        }
+      }
+    }
+    const top = 500 - c.height / z / 2;
+    const branches = d.stems.map((s) => branch(s, v, live ? poseFor(s, now, top) : null));
     p.drawImage(v.img, v.x, v.y, v.w, v.h);
     // Stems are behind all flower faces, but in front of the inside of the mouth.
     p.lineCap = 'round';
     for (const b of branches) {
+      p.globalAlpha = b.pose?.alpha ?? 1;
       p.beginPath();
-      p.moveTo(b.x, b.y);
+      // Expose the cut end in flight, then hide it behind the front of the vase.
+      const tail = Math.min(84, v.mouth + 7 - b.y);
+      p.moveTo(b.x, b.y + Math.max(0, tail));
+      p.lineTo(b.x, b.y);
       p.quadraticCurveTo(b.cx, b.cy, b.endX, b.endY);
       p.strokeStyle = '#456033';
       p.lineWidth = 10;
@@ -10438,25 +10562,23 @@ const florist = (() => {
       p.stroke();
       for (let i = 0; i < 2; i++) if (b.s.leaves & (1 << i)) leaf(p, b.leaves[i], b.s.id);
     }
+    p.globalAlpha = 1;
     p.save();
     p.beginPath();
     p.rect(v.x, v.mouth + 3, v.w, v.h);
     p.clip();
     p.drawImage(v.img, v.x, v.y, v.w, v.h);
     p.restore();
-    branches.forEach((b, i) => {
-      const scaling =
-        live && motion?.stem === b.s && t < 1
-          ? 1 - 0.35 * (1 - t) ** 3 + 0.1 * Math.sin(t * 6.28) * (1 - t)
-          : 1;
+    for (const b of branches) {
       p.save();
-      p.translate(b.s.x, b.s.y);
+      p.globalAlpha = b.pose?.alpha ?? 1;
+      p.translate(b.headX, b.headY);
       p.rotate(b.turn);
-      p.scale(scaling, scaling);
       p.drawImage(b.img, -b.w / 2, -b.h / 2, b.w, b.h);
       p.restore();
-    });
-    if (live && pick()) {
+      if (b.pose?.ms != null) landing(p, b, v);
+    }
+    if (live && pick() && (outline || cutting || category === 4)) {
       const b = branches[selected];
       p.save();
       p.setLineDash([14, 11]);
@@ -10485,20 +10607,19 @@ const florist = (() => {
         }
       }
     }
-    if (live && t < 1 && motion.fall) {
-      const l = motion.fall;
+    if (live && t < 1) {
+      const l = fallen.leaf;
       p.save();
       p.globalAlpha = 1 - t;
       leaf(p, { ...l, x: l.x + 80 * Math.sin(t * 3), y: l.y + 235 * t * t, a: l.a + 2 * t }, 3);
       p.restore();
     }
     p.restore();
-    if (live && t < 1 && !frame)
+    if (live && (t < 1 || arrivals.size) && !frame)
       frame = requestAnimationFrame(() => {
         frame = 0;
         draw();
       });
-    else if (live && t === 1) motion = null;
   }
   function draw() {
     if (screen !== 'florist' || !canvas.clientWidth || !canvas.clientHeight) return;
@@ -10520,8 +10641,8 @@ const florist = (() => {
     $('flower-tip').textContent = cutting
       ? '划过叶子剪掉，划过花茎剪短'
       : s
-        ? species[s.id] + ' · 拖动移位，点「调整」改变花姿'
-        : '点花材插入瓶中，拖动花朵自由摆放';
+        ? species[s.id] + ' · 已插 ' + design.stems.length + ' 枝 · 拖动花朵可移位'
+        : '点一朵喜欢的花，插进瓶里';
     $('flower-undo').disabled = !undo.length;
     $('flower-redo').disabled = !redo.length;
     $('flower-cut').setAttribute('aria-pressed', cutting);
@@ -10558,37 +10679,55 @@ const florist = (() => {
     const prev = from.pop();
     design = prev.d;
     selected = prev.selected;
-    motion = null;
+    arrivals.clear();
+    fallen = null;
+    outline = false;
     save();
     tone('undo');
   }
-  function add(id) {
-    if (design.stems.length >= 48) return toast('花瓶里有 48 枝啦，先取出一枝吧');
-    const before = snap(),
-      n = design.stems.length;
-    let point,
-      best = -Infinity;
-    for (let i = 0; i < 40; i++) {
-      const a = i * 2.39996 + n * 0.73,
-        r = Math.sqrt(i / 40);
-      const x = 500 + 338 * r * Math.cos(a),
-        y = 328 + 217 * r * Math.sin(a);
-      const space = Math.min(175, ...design.stems.map((s) => Math.hypot(s.x - x, s.y - y))) - r * 26;
+  // Alternate heights and sides in the first ring. If the player has moved
+  // a flower into a slot, skip it and find a gap instead of covering it.
+  const slots = [[500,328], [310,244], [688,250], [405,462], [602,451],
+    [498,152], [179,390], [821,378], [312,117], [685,121], [265,514], [739,505]];
+  function position(id, n) {
+    const spaceAt = (x,y) => Math.min(175, ...design.stems.map((s) => Math.hypot(s.x - x, s.y - y)));
+    for (const [x, y] of slots) {
+      const h = id >= 32 ? Math.max(159, y - 40) : y;
+      if (spaceAt(x, h) >= (n < 8 ? 138 : 121)) return [x, h];
+    }
+    let point, best = -Infinity;
+    for (let i = 0; i < 84; i++) {
+      const a = i * 2.39996 + n * 0.73, r = Math.sqrt(i / 84);
+      const x = 500 + 361 * r * Math.cos(a),
+        y = Math.max(id >= 32 ? 153 : 115, 322 + 232 * r * Math.sin(a));
+      const space = spaceAt(x,y) - r * 18;
       if (space > best) {
         best = space;
         point = [Math.round(x), Math.round(y)];
       }
     }
-    const s = stem(id, ...point, 100, Math.round(Math.sin(n * 3.1 + id) * 9));
+    return point;
+  }
+  function add(id) {
+    if (drag) return;
+    if (design.stems.length >= 48) return toast('花瓶里有 48 枝啦，先取出一枝吧');
+    const before = snap(),
+      n = design.stems.length;
+    const s = stem(id, ...position(id, n), 100, Math.round(Math.sin(n * 3.1 + id) * 9));
     design.stems.push(s);
     selected = n;
     cutting = false;
-    motion = { time: performance.now(), stem: s };
+    outline = false;
+    if (!reduced) {
+      const side = id % 4 < 2 ? -1 : 1;
+      arrivals.set(s, { time: performance.now(), side });
+    }
     remember(before);
-    tone('put');
+    tone(reduced ? 'put' : 'leaf', reduced ? 0.9 : 0.62, 1.08);
   }
   function changeVase(id) {
     const before = snap();
+    arrivals.clear();
     design.vase = id;
     selected = -1;
     cutting = false;
@@ -10606,6 +10745,8 @@ const florist = (() => {
     const before = snap(),
       s = pick(),
       list = design.stems;
+    arrivals.delete(s);
+    outline = true;
     if (i < 2) s.size = clamp(s.size + (i === 0 ? -12 : 12), 55, 150);
     else if (i < 4) s.angle = ((s.angle + (i === 2 ? -15 : 15) + 540) % 360) - 180;
     else if (i === 4) shorten(s);
@@ -10681,7 +10822,7 @@ const florist = (() => {
         if (s.leaves & (1 << j) && hit(l.u, l.v, 52)) {
           s.leaves &= ~(1 << j);
           selected = i;
-          motion = { time: performance.now(), fall: l };
+          fallen = { time: performance.now(), leaf: l };
           tone('slice');
           return true;
         }
@@ -10705,16 +10846,19 @@ const florist = (() => {
       v = vessel(design);
     canvas.setPointerCapture(e.pointerId);
     drag = { id: e.pointerId, before, pt, cutting };
+    outline = true;
     if (cutting) drag.cut = cutAt(pt);
     if (!drag.cut) {
       selected = -1;
       for (let i = design.stems.length - 1; i >= 0; i--) {
         const s = design.stems[i],
-          b = branch(s, v);
-        if (Math.hypot(s.x - pt.x, s.y - pt.y) <= Math.max(53, b.extent * 0.5)) {
+          z = Math.min(canvas.height,canvas.width) / 1000,
+          b = branch(s, v, poseFor(s, performance.now(), 500 - canvas.height / z / 2));
+        if (Math.hypot(b.headX - pt.x, b.headY - pt.y) <= Math.max(53, Math.max(b.w, b.h) * 0.5)) {
           selected = i;
-          drag.dx = s.x - pt.x;
-          drag.dy = s.y - pt.y;
+          arrivals.delete(s);
+          drag.dx = b.headX - pt.x;
+          drag.dy = b.headY - pt.y;
           break;
         }
       }
@@ -10747,6 +10891,7 @@ const florist = (() => {
     const { before } = drag;
     drag = null;
     if (cancel) {
+      arrivals.clear();
       design = before.d;
       selected = before.selected;
       status();
@@ -10755,6 +10900,8 @@ const florist = (() => {
   function reset(d) {
     const before = snap();
     design = clone(d);
+    arrivals.clear();
+    fallen = null;
     selected = -1;
     cutting = false;
     category = page = 0;
@@ -10877,7 +11024,7 @@ const florist = (() => {
   function help(back = null) {
     modal(
       '小兔的插花课',
-      '<p>没有订单，也不用计时。点花材就能插进瓶里，拖动花朵，找到喜欢的位置。</p>' +
+      '<p>点一次，插一枝。可以连着点，也可以把喜欢的花多插几枝。拖动花朵，找到喜欢的位置。</p>' +
         '<p>点「剪枝叶」，手指划过叶片或花茎，剪去叶子或缩短花枝。点「收剪刀」恢复移动。</p>' +
         '<p>选中一枝再点「调整」，可以换叶、旋转、缩放、调整前后或取出。新建可以从空瓶或示例开始，剪错了点撤销。</p>' +
         '<p class="note">花瓶可以随时换。带金币标价的花材可整套解锁，已收藏的花束可以送给朋友。</p>' +
@@ -10898,7 +11045,7 @@ const florist = (() => {
     refreshHome();
   }
   function enter() {
-    design = clone(draft || sample(1));
+    design = clone(draft || sample(0));
     selected = -1;
     cutting = false;
     undo = [];
@@ -10909,7 +11056,8 @@ const florist = (() => {
   function leave() {
     if (frame) cancelAnimationFrame(frame);
     frame = 0;
-    motion = null;
+    arrivals.clear();
+    fallen = null;
     drag = null;
     grid.replaceChildren();
   }
@@ -10923,6 +11071,7 @@ const florist = (() => {
     $('florist-book').onclick = book;
     $('florist-help').onclick = () => help();
     $('flower-cut').onclick = () => {
+      arrivals.clear();
       cutting = !cutting;
       if (cutting && !pick()) selected = design.stems.length - 1;
       status();
@@ -10941,6 +11090,7 @@ const florist = (() => {
         name,
         () => {
           category = i;
+          if (i === 4) arrivals.clear();
           page = 0;
           cutting = false;
           shelf();
